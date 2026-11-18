@@ -9,5 +9,6 @@ htmlcov/
 .coverage
 coverage.xml
 *.log
+~$*.xlsx
 data/
 staging/
