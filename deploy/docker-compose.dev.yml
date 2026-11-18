@@ -1,0 +1,69 @@
+# 开发环境编排：主库 + 审计库（独立实例）+ Redis
+# 仅用于本地开发；生产参数（缓冲池、连接数、binlog、备份）见《服务器配置与部署清单》
+name: gams-dev
+
+services:
+  mysql-main:
+    image: mysql:8.0.36
+    container_name: gams-mysql-main
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --default-time-zone=+08:00
+      - --max_connections=200
+      - --innodb_buffer_pool_size=512M
+    environment:
+      MYSQL_ROOT_PASSWORD: ${GAMS_DEV_ROOT_PW:-dev_root_pw}
+      MYSQL_DATABASE: gams
+      MYSQL_USER: gams_app
+      MYSQL_PASSWORD: ${GAMS_DEV_APP_PW:-dev_app_pw}
+    ports:
+      - "3306:3306"
+    volumes:
+      - gams-main-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${GAMS_DEV_ROOT_PW:-dev_root_pw}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  mysql-audit:
+    image: mysql:8.0.36
+    container_name: gams-mysql-audit
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --default-time-zone=+08:00
+      - --max_connections=50
+    environment:
+      MYSQL_ROOT_PASSWORD: ${GAMS_DEV_AUDIT_ROOT_PW:-dev_audit_root_pw}
+      MYSQL_DATABASE: gams_audit
+    ports:
+      - "3307:3306"
+    volumes:
+      - gams-audit-data:/var/lib/mysql
+      - ./mysql/audit-init.sql:/docker-entrypoint-initdb.d/10-audit-init.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${GAMS_DEV_AUDIT_ROOT_PW:-dev_audit_root_pw}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7.2
+    container_name: gams-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - gams-redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  gams-main-data:
+  gams-audit-data:
+  gams-redis-data:

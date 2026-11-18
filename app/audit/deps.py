@@ -1,0 +1,88 @@
+"""审计守卫：数据查询类接口必须先成功写审计，再返回数据（fail-closed）。
+
+使用方式（路由层）：
+
+    @router.get("/persons/{person_id}/records")
+    async def list_records(
+        records: list[RecordOut],
+        audit: Annotated[AuditRecorder, Depends(require_audit("QUERY"))],
+    ) -> dict[str, Any]:
+        await audit.record(result_cnt=len(records), target_id=person_id)
+        return ok(records)
+
+`await audit.record(...)` 一旦抛出异常，请求直接以 503 结束，数据不会到达前端。
+"""
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Annotated
+
+from fastapi import Depends, Request
+
+from app.audit.service import AuditEntry, AuditService, SqlAuditService
+from app.core.errors import AuditUnavailableError, NotAuthenticatedError
+from app.shared.time import now_local
+
+
+@dataclass(frozen=True, slots=True)
+class Principal:
+    """登录主体，由 CAS 登录中间件写入 request.state.principal。"""
+
+    user_id: str
+    role: str
+
+
+def get_audit_service() -> AuditService:
+    return SqlAuditService()
+
+
+class AuditRecorder:
+    def __init__(self, entry: AuditEntry, service: AuditService) -> None:
+        self._entry = entry
+        self._service = service
+
+    async def record(self, result_cnt: int | None = None, target_id: str | None = None) -> None:
+        entry = AuditEntry(
+            user_id=self._entry.user_id,
+            user_role=self._entry.user_role,
+            action=self._entry.action,
+            client_ip=self._entry.client_ip,
+            target_id=target_id or self._entry.target_id,
+            query_cond=self._entry.query_cond,
+            result_cnt=result_cnt,
+            purpose=self._entry.purpose,
+            grant_id=self._entry.grant_id,
+            occurred_at=now_local(),
+        )
+        try:
+            await self._service.write(entry)
+        except Exception as exc:
+            # fail-closed：任何审计写入失败都必须拒绝本次请求，不做静默降级
+            raise AuditUnavailableError() from exc
+
+
+def require_audit(
+    action: str, purpose: str | None = None
+) -> Callable[..., Awaitable[AuditRecorder]]:
+    """依赖工厂：审计写失败即拒绝请求。"""
+
+    async def dependency(
+        request: Request,
+        service: Annotated[AuditService, Depends(get_audit_service)],
+    ) -> AuditRecorder:
+        principal: Principal | None = getattr(request.state, "principal", None)
+        if principal is None:
+            raise NotAuthenticatedError()
+        client_ip = request.client.host if request.client else "unknown"
+        return AuditRecorder(
+            AuditEntry(
+                user_id=principal.user_id,
+                user_role=principal.role,
+                action=action,
+                client_ip=client_ip,
+                purpose=purpose,
+            ),
+            service,
+        )
+
+    return dependency

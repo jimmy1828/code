@@ -1,0 +1,81 @@
+"""全局配置：全部来自环境变量，禁止在代码中硬编码任何密钥。"""
+
+from functools import lru_cache
+from typing import Literal
+from urllib.parse import urlparse
+
+from pydantic import field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="GAMS_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    env: Literal["dev", "test", "prod"] = "dev"
+
+    db_url: str
+    db_url_migration: str
+    audit_db_url: str
+    redis_url: str
+
+    # 逗号分隔的显式来源白名单
+    cors_origins: str = ""
+
+    cas_base_url: str
+    cas_service: str
+
+    abac_max_span_days: int = 31
+    abac_max_rows: int = 500
+
+    ingest_staging_dir: str = "/data/gams/staging"
+    ingest_window_start: str = "22:00"
+    ingest_window_end: str = "06:00"
+
+    @field_validator("cors_origins")
+    @classmethod
+    def _no_wildcard_origin(cls, value: str) -> str:
+        origins = [item.strip() for item in value.split(",") if item.strip()]
+        if "*" in origins:
+            raise ValueError("CORS 禁止使用通配符 *，必须配置显式来源白名单")
+        return ",".join(origins)
+
+    @field_validator("cas_service")
+    @classmethod
+    def _cas_service_absolute(cls, value: str) -> str:
+        parsed = urlparse(value)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("CAS service 必须是配置中写死的绝对地址，禁止由请求参数决定")
+        return value
+
+    @field_validator("abac_max_span_days", "abac_max_rows")
+    @classmethod
+    def _positive_limit(cls, value: int) -> int:
+        if value <= 0:
+            raise ValueError("ABAC 阈值必须为正整数")
+        return value
+
+    @model_validator(mode="after")
+    def _prod_requires_https_service(self) -> "Settings":
+        if self.env == "prod" and not self.cas_service.startswith("https://"):
+            raise ValueError("生产环境 CAS service 必须使用 https")
+        return self
+
+    @property
+    def allowed_origins(self) -> list[str]:
+        return [item for item in self.cors_origins.split(",") if item]
+
+    @property
+    def docs_enabled(self) -> bool:
+        """生产环境关闭 /docs、/redoc、/openapi.json。"""
+        return self.env != "prod"
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()
