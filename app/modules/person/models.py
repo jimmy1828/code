@@ -2,7 +2,17 @@
 
 from datetime import date, datetime
 
-from sqlalchemy import BigInteger, CheckConstraint, Date, DateTime, Index, SmallInteger, String
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKeyConstraint,
+    Index,
+    SmallInteger,
+    String,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.shared.db import Base
@@ -40,6 +50,35 @@ class Person(Base):
             name="person_identity_present",
         ),
         Index("idx_persons_dept", "dept_id"),
+    )
+
+
+class PersonAlias(Base):
+    """源系统人员标识到统一 person_id 的映射（crosswalk 兜底）。
+
+    person_id 直接取学号/工号，本硕学号不合并；本表只做翻译：把各源的卡号、
+    读者证号、公寓 RYBM 等标识映射到学号/工号。旧卡号保留为别名，不删除、不设有效期；
+    同一源标识一经建立不可自动改绑，出现冲突由接入层整批拒收并转人工确认。
+    """
+
+    __tablename__ = "person_alias"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    source_system: Mapped[str] = mapped_column(String(32), nullable=False)
+    alias_type: Mapped[str] = mapped_column(
+        String(16), nullable=False, comment="student_no/staff_no/card_no/dorm_person_no"
+    )
+    source_pk: Mapped[str] = mapped_column(
+        String(64), nullable=False, comment="源系统侧标识原值，如卡号、RYBM、图书馆 KH"
+    )
+    person_id: Mapped[str] = mapped_column(String(32), nullable=False, comment="学号或工号")
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("source_system", "alias_type", "source_pk", name="uk_alias_source_pk"),
+        ForeignKeyConstraint(["person_id"], ["persons.person_id"], name="fk_alias_person"),
+        Index("idx_alias_person", "person_id"),
     )
 
 

@@ -7,7 +7,6 @@ from sqlalchemy import (
     BigInteger,
     DateTime,
     Index,
-    PrimaryKeyConstraint,
     SmallInteger,
     String,
     UniqueConstraint,
@@ -22,6 +21,9 @@ class AccessRecord(Base):
     """通行流水：唯一大表，按 access_time 月度 RANGE 分区。
 
     分区表要求主键包含分区键，因此主键为 (id, access_time)；幂等键是 (source_system, raw_row_id)。
+    MySQL 要求分区表唯一键同样包含分区列，故 uk_src 物理上为
+    (source_system, raw_row_id, access_time)；
+    幂等冲突的判定与整批拒收在接入校验阶段完成，不依赖该唯一键逐行报错。
     """
 
     __tablename__ = "access_records"
@@ -30,7 +32,7 @@ class AccessRecord(Base):
     person_id: Mapped[str] = mapped_column(String(32), nullable=False)
     gate_id: Mapped[str] = mapped_column(String(32), nullable=False)
     access_time: Mapped[datetime] = mapped_column(
-        mysql.DATETIME(fsp=3), nullable=False, comment="通行时间，非入库时间"
+        mysql.DATETIME(fsp=3), primary_key=True, comment="通行时间，非入库时间"
     )
     direction: Mapped[int] = mapped_column(SmallInteger, nullable=False, comment="1进 2出")
     auth_type: Mapped[int] = mapped_column(
@@ -50,8 +52,7 @@ class AccessRecord(Base):
     )
 
     __table_args__: Any = (
-        PrimaryKeyConstraint("id", "access_time"),
-        UniqueConstraint("source_system", "raw_row_id", name="uk_src"),
+        UniqueConstraint("source_system", "raw_row_id", "access_time", name="uk_src"),
         Index("idx_person_time", "person_id", "access_time"),
         Index("idx_gate_time", "gate_id", "access_time"),
         {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},

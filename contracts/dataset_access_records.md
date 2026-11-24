@@ -53,7 +53,7 @@
 ## 5. 主键、唯一键与幂等
 
 - 主键：`(id, access_time)`。分区表要求主键包含分区键，`id` 只保证表内自增唯一。
-- 唯一键：`uk_src (source_system, raw_row_id)`，是**唯一幂等键**。
+- 唯一键：逻辑幂等键为 `(source_system, raw_row_id)`；因 MySQL 要求分区表的唯一键必须包含分区列，物理唯一键为 `uk_src (source_system, raw_row_id, access_time)`（2026-11-19 调整，模型/迁移同步）。
 - 查询索引：`idx_person_time (person_id, access_time)`、`idx_gate_time (gate_id, access_time)`。
 - 重放同一批次：按 `batch_id` 判定，已完成批次直接拒收，不逐行去重。
 - 同一 `raw_row_id` 重复出现（不同批次）：视为幂等冲突，该行丢弃并计入 `rejected_count`，不影响同批其他行？——**否**：本系统按整批校验，若出现冲突行则整批拒收，由提供方修正后重发。
@@ -114,3 +114,5 @@
 | TBD-AR-04 | 上游更正记录的处理与去重口径 | 只追加，新批次新行号，原记录保留 |
 | TBD-AR-05 | `device_id` 缺失是否记为故障依据 | 一期仅在展示层标注「数据缺失」 |
 | TBD-AR-06 | 单批最大行数/文件大小最终值 | 20 万行 / 200 MB |
+
+另有 8 项随源映射产生、已随 v0.1.1 冻结（2026-11-21）的相关项：TBD-S-01（`raw_row_id` 为 VARCHAR(64)）、TBD-S-03（图书馆单一模板重导，缺 direction 整批拒收）、TBD-S-04（空缺期门点固定 `LIB-MAIN`）、TBD-S-05（认证方式未确认前图书馆流水暂缓接入）、TBD-S-06（公寓码表与空 STATUS 按成功）、TBD-S-07（公寓空 `gate_id` 整批拒收）、TBD-S-08（保卫处 `TSTAMP` 为入库时间）、TBD-S-09（一期可能不提供拒绝流水），详见 [mapping_source_systems.md](mapping_source_systems.md) §7。

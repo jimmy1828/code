@@ -38,7 +38,9 @@ CREATE TABLE access_records (
   ingest_at     DATETIME(3)  NOT NULL COMMENT '本系统入库时间',
   raw_row_id    VARCHAR(64)  NOT NULL COMMENT '源系统事件 ID；无事件 ID 时用文件行号',
   PRIMARY KEY (id, access_time),
-  UNIQUE KEY uk_src (source_system, raw_row_id),
+  -- MySQL 要求分区表的唯一键必须包含分区列，故 uk_src 追加 access_time；
+  -- 幂等判定仍以 (source_system, raw_row_id) 为准，冲突在接入校验阶段整批拒收。
+  UNIQUE KEY uk_src (source_system, raw_row_id, access_time),
   KEY idx_person_time (person_id, access_time),
   KEY idx_gate_time (gate_id, access_time)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
