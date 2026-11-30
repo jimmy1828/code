@@ -115,4 +115,4 @@
 | TBD-AR-05 | `device_id` 缺失是否记为故障依据 | 一期仅在展示层标注「数据缺失」 |
 | TBD-AR-06 | 单批最大行数/文件大小最终值 | 20 万行 / 200 MB |
 
-另有 8 项随源映射产生、已随 v0.1.1 冻结（2026-11-21）的相关项：TBD-S-01（`raw_row_id` 为 VARCHAR(64)）、TBD-S-03（图书馆单一模板重导，缺 direction 整批拒收）、TBD-S-04（空缺期门点固定 `LIB-MAIN`）、TBD-S-05（认证方式未确认前图书馆流水暂缓接入）、TBD-S-06（公寓码表与空 STATUS 按成功）、TBD-S-07（公寓空 `gate_id` 整批拒收）、TBD-S-08（保卫处 `TSTAMP` 为入库时间）、TBD-S-09（一期可能不提供拒绝流水），详见 [mapping_source_systems.md](mapping_source_systems.md) §7。
+另有 8 项随源映射产生、已随 v0.1.1 冻结（2026-11-21）的相关项：TBD-S-01（`raw_row_id` 为 VARCHAR(64)）、TBD-S-03（图书馆单一模板重导，缺 direction 整批拒收）、TBD-S-04（空缺期门点固定 `LIB-MAIN`）、TBD-S-05（图书馆按 `RZLX` 映射 `auth_type`：`人脸识别`→1、`校园卡`→2、`二维码`→3，`未知` 整批拒收；2026-11-30 解冻）、TBD-S-06（公寓码表与空 STATUS 按成功）、TBD-S-07（公寓空 `gate_id` 整批拒收）、TBD-S-08（保卫处 `TSTAMP` 为入库时间）、TBD-S-09（一期可能不提供拒绝流水），详见 [mapping_source_systems.md](mapping_source_systems.md) §7。
