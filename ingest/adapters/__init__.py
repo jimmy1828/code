@@ -1,6 +1,23 @@
-"""数据源适配器：各业务系统/数据中心的报文解析与批次元数据提取。
+"""源系统适配器注册表。"""
 
-每个适配器必须实现：
-- 识别批次元数据（batch_id、source_system、声明条数）；
-- 将原始行映射为契约字段（contracts/ 为准），不得静默补默认值。
-"""
+from ingest.adapters.base import CONTRACT_FIELDS, Adapter, ContractRow
+from ingest.adapters.dorm import DormAdapter
+from ingest.adapters.library import LibraryAdapter
+from ingest.adapters.security import SecurityAdapter
+
+_ADAPTERS: dict[str, Adapter] = {
+    "dc_dorm": DormAdapter(),
+    "dc_security": SecurityAdapter(),
+    "dc_library": LibraryAdapter(),
+}
+
+
+def get_adapter(source_system: str) -> Adapter:
+    """按 source_system 取适配器；未知源抛 ValueError。"""
+    adapter = _ADAPTERS.get(source_system)
+    if adapter is None:
+        raise ValueError(f"未知来源系统：{source_system}")
+    return adapter
+
+
+__all__ = ["CONTRACT_FIELDS", "Adapter", "ContractRow", "get_adapter"]
