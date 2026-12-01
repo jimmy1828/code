@@ -83,3 +83,11 @@ class AuditUnavailableError(AppError):
     code = ErrorCode.AUDIT_UNAVAILABLE
     status_code = 503
     message = "审计服务不可用，本次请求已拒绝"
+
+
+class IngestRejectedError(AppError):
+    """批次未通过校验或干净文件与报告不一致，整批不得入库。"""
+
+    code = ErrorCode.INGEST_REJECTED
+    status_code = 422
+    message = "批次未通过校验，已整批拒收"
