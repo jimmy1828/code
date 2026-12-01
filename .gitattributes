@@ -1,0 +1,2 @@
+# 契约文件与样例必须保持 LF（契约 §2；manifest 的 checksum_sha256 按字节计算）
+contracts/** text eol=lf
