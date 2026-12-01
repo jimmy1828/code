@@ -56,6 +56,8 @@
 - 源系统别名表 `person_alias`（2026-11-24 新增，迁移 0002）：`(source_system, alias_type, source_pk)` 唯一并映射到 `person_id`，`alias_type` ∈ `student_no` / `staff_no` / `card_no` / `dorm_person_no`。旧卡号保留为别名，不设有效期、不删除；同一源标识出现不同 `person_id` 时由接入层整批拒收并转人工确认，不自动改绑。
 - 增量以 `updated_at` 为水位，允许同一 `person_id` 多次出现（取最后一条为准），但同一批次内不得出现重复 `person_id`（一致性校验）。
 
+> 待确认（2026-12-01 提出）：访客只有 `cert_hash`、无学号/工号时的 `person_id` 生成规则尚未冻结；`samples/persons_valid.csv` 最后一行暂保留占位符 `P2026005`。
+
 ## 6. 校验规则
 
 | 类别 | 规则 |

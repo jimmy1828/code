@@ -28,8 +28,8 @@
 
 ```json
 {
-  "batch_id": "mj-20261116-0001",
-  "source_system": "mj",
+  "batch_id": "dc_security-20261116-0001",
+  "source_system": "dc_security",
   "dataset": "access_records",
   "declared_count": 12840,
   "generated_at": "2026-11-16 23:10:00.000",

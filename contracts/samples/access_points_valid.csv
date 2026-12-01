@@ -1,6 +1,6 @@
 gate_id,gate_name,building_id,building_name,floor,area_code,device_id,device_type,direction_mode,status,source_system,updated_at
-GATE-LIB-N01,图书馆北门,BLD-LIB,图书馆,1F,,DEV-1001,1,3,1,mj,2026-11-10 08:00:00
-GATE-LIB-S01,图书馆南门,BLD-LIB,图书馆,1F,,DEV-1002,4,3,1,mj,2026-11-10 08:00:00
-GATE-XXZX-E01,信息中心东门,BLD-XXZX,信息网络中心,1F,,DEV-2001,2,1,1,mj,2026-11-11 09:30:00
-GATE-XXZX-W01,信息中心西门,BLD-XXZX,信息网络中心,1F,,DEV-2002,1,2,1,mj,2026-11-11 09:30:00
-GATE-TSGB1,体育馆地下车库,BLD-TY,体育馆,B1,,DEV-3001,3,3,3,mj,2026-11-14 16:20:00
+GATE-LIB-N01,图书馆北门,BLD-LIB,图书馆,1F,,DEV-1001,1,3,1,dc_security,2026-11-10 08:00:00
+GATE-LIB-S01,图书馆南门,BLD-LIB,图书馆,1F,,DEV-1002,4,3,1,dc_security,2026-11-10 08:00:00
+GATE-XXZX-E01,信息中心东门,BLD-XXZX,信息网络中心,1F,,DEV-2001,2,1,1,dc_security,2026-11-11 09:30:00
+GATE-XXZX-W01,信息中心西门,BLD-XXZX,信息网络中心,1F,,DEV-2002,1,2,1,dc_security,2026-11-11 09:30:00
+GATE-TSGB1,体育馆地下车库,BLD-TY,体育馆,B1,,DEV-3001,3,3,3,dc_security,2026-11-14 16:20:00
