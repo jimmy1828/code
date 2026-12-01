@@ -34,11 +34,11 @@ class AccessRecord(Base):
     access_time: Mapped[datetime] = mapped_column(
         mysql.DATETIME(fsp=3), primary_key=True, comment="通行时间，非入库时间"
     )
-    direction: Mapped[int] = mapped_column(SmallInteger, nullable=False, comment="1进 2出")
+    direction: Mapped[int] = mapped_column(mysql.TINYINT, nullable=False, comment="1 进 / 2 出")
     auth_type: Mapped[int] = mapped_column(
-        SmallInteger, nullable=False, comment="1人脸 2刷卡 3二维码"
+        mysql.TINYINT, nullable=False, comment="1 人脸 / 2 刷卡 / 3 二维码"
     )
-    result: Mapped[int] = mapped_column(SmallInteger, nullable=False, comment="0成功 1拒绝")
+    result: Mapped[int] = mapped_column(mysql.TINYINT, nullable=False, comment="0 成功 / 1 拒绝")
     device_id: Mapped[str | None] = mapped_column(
         String(32), nullable=True, comment="NULL 表示数据缺失"
     )

@@ -16,9 +16,7 @@ class IngestBatch(Base):
 
     batch_id: Mapped[str] = mapped_column(String(64), primary_key=True, comment="数据中心批次号")
     source_system: Mapped[str] = mapped_column(String(32), nullable=False)
-    dataset: Mapped[str] = mapped_column(
-        String(32), nullable=False, comment="数据集名，见 contracts/"
-    )
+    dataset: Mapped[str] = mapped_column(String(32), nullable=False)
     declared_count: Mapped[int] = mapped_column(Integer, nullable=False, comment="上游声明条数")
     received_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     accepted_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

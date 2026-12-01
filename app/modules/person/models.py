@@ -29,10 +29,8 @@ class Person(Base):
     cert_hash: Mapped[str | None] = mapped_column(
         String(64), nullable=True, unique=True, comment="证件号 SHA-256，禁止存明文"
     )
-    name: Mapped[str] = mapped_column(String(64), nullable=False, comment="待确认：是否脱敏展示")
-    dept_id: Mapped[str] = mapped_column(
-        String(32), nullable=False, comment="权限判定使用 deptid 而非名称"
-    )
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    dept_id: Mapped[str] = mapped_column(String(32), nullable=False, comment="权限判定使用 deptid")
     dept_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
     person_type: Mapped[int] = mapped_column(
         SmallInteger, nullable=False, comment="1学生 2教职工 3访客"
@@ -89,10 +87,10 @@ class FaceRef(Base):
 
     person_id: Mapped[str] = mapped_column(String(32), primary_key=True)
     feature_ref: Mapped[str] = mapped_column(
-        String(128), nullable=False, comment="指向人脸平台的特征标识"
+        String(128), nullable=False, comment="指向人脸平台的特征标识，非本体"
     )
     feature_version: Mapped[int] = mapped_column(SmallInteger, nullable=False, comment="算法版本")
-    captured_at: Mapped[date] = mapped_column(Date, nullable=False)
+    captured_at: Mapped[date] = mapped_column(Date, nullable=False, comment="采集日期")
     source_system: Mapped[str] = mapped_column(String(32), nullable=False)
     status: Mapped[int] = mapped_column(
         SmallInteger, nullable=False, comment="1有效 2已撤回 3已失效"
