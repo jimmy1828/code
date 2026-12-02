@@ -17,10 +17,16 @@ class _Result:
 
 
 class _Session:
-    def __init__(self, *, existing: Any = None, rowcounts: list[int] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        existing: Any = None,
+        existing_keys: list[tuple[str, datetime]] | None = None,
+    ) -> None:
         self.existing = existing
-        self.rowcounts = list(rowcounts or [])
+        self.existing_keys = list(existing_keys or [])
         self.chunks: list[list[dict[str, Any]]] = []
+        self.selects: list[dict[str, Any]] = []
         self.added: list[Any] = []
         self.committed = False
         self.rolled_back = False
@@ -33,11 +39,13 @@ class _Session:
             self.existing = obj
         self.added.append(obj)
 
-    async def execute(self, stmt: Any, params: Any = None) -> _Result:
-        assert isinstance(params, list)
-        self.chunks.append(params)
-        rowcount = self.rowcounts.pop(0) if self.rowcounts else len(params)
-        return _Result(rowcount)
+    async def execute(self, stmt: Any, params: Any = None) -> Any:
+        if isinstance(params, list):
+            self.chunks.append(params)
+            return _Result(len(params))
+        assert isinstance(params, dict)
+        self.selects.append(params)
+        return self.existing_keys
 
     async def scalar(self, stmt: Any, params: Any = None) -> int:
         # 分区已存在，跳过 REORGANIZE DDL
@@ -120,14 +128,20 @@ async def test_apply_writes_rows_and_completes_batch(tmp_path: Path) -> None:
 
 
 async def test_duplicate_rows_are_counted_not_failed(tmp_path: Path) -> None:
-    session = _Session(rowcounts=[1, 0])
+    session = _Session(
+        existing_keys=[
+            ("1", datetime(2026, 11, 16, 8, 0, 0)),
+            ("2", datetime(2026, 11, 16, 8, 1, 0)),
+        ]
+    )
     report_path = _write_batch(tmp_path)
 
     result = await apply_report(report_path, session_factory=_factory(session))
 
-    assert result.inserted_count == 1
-    assert result.duplicated_count == 1
+    assert result.inserted_count == 0
+    assert result.duplicated_count == 2
     assert session.existing.status == STATUS_DONE
+    assert session.selects[0]["source_system"] == "dc_library"
 
 
 async def test_rejected_report_is_refused(tmp_path: Path) -> None:

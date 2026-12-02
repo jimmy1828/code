@@ -13,10 +13,9 @@ import json
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
-from sqlalchemy import text
-from sqlalchemy.engine import CursorResult
+from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.db import get_session_factory
@@ -53,6 +52,11 @@ _INSERT_SQL = text(
     "(:person_id, :gate_id, :access_time, :direction, :auth_type, :result, :device_id, "
     ":batch_id, :source_system, :ingest_at, :raw_row_id) "
     "ON DUPLICATE KEY UPDATE id = id"
+)
+
+_EXISTING_SQL = text(
+    "SELECT raw_row_id, access_time FROM access_records "
+    "WHERE source_system = :source_system AND raw_row_id IN :ids"
 )
 
 
@@ -169,14 +173,36 @@ async def _write_batch_row(
     return batch
 
 
-async def _insert_rows(session: AsyncSession, rows: list[dict[str, Any]]) -> int:
-    """参数化 executemany 分批写入，返回真正新增的行数（重复行 rowcount 为 0）。"""
+async def _existing_keys(
+    session: AsyncSession, source_system: str, chunk: list[dict[str, Any]]
+) -> set[tuple[str, datetime]]:
+    """查本批已存在的幂等键 (raw_row_id, access_time)。
+
+    ON DUPLICATE KEY UPDATE 的 rowcount 在开启 CLIENT_FOUND_ROWS 时对「命中但未变更」
+    也返回 1，无法区分新增与重复，因此重复条数改为插入前比对。
+    """
+    stmt = _EXISTING_SQL.bindparams(bindparam("ids", expanding=True))
+    params = {"source_system": source_system, "ids": [row["raw_row_id"] for row in chunk]}
+    result = await session.execute(stmt, params)
+    return {(row[0], row[1]) for row in result}
+
+
+async def _insert_rows(
+    session: AsyncSession, rows: list[dict[str, Any]], *, source_system: str
+) -> tuple[int, int]:
+    """参数化 executemany 分批写入，返回 (实际新增, 已存在重复)。"""
     inserted = 0
+    duplicated = 0
     for start in range(0, len(rows), CHUNK_SIZE):
         chunk = rows[start : start + CHUNK_SIZE]
-        result = await session.execute(_INSERT_SQL, chunk)
-        inserted += cast(CursorResult[Any], result).rowcount or 0
-    return inserted
+        existing = await _existing_keys(session, source_system, chunk)
+        chunk_duplicated = sum(
+            1 for row in chunk if (row["raw_row_id"], row["access_time"]) in existing
+        )
+        await session.execute(_INSERT_SQL, chunk)
+        duplicated += chunk_duplicated
+        inserted += len(chunk) - chunk_duplicated
+    return inserted, duplicated
 
 
 async def apply_report(
@@ -212,7 +238,9 @@ async def apply_report(
 
         batch = await _write_batch_row(session, report, existing=existing)
         try:
-            inserted = await _insert_rows(session, rows)
+            inserted, duplicated = await _insert_rows(
+                session, rows, source_system=report.source_system
+            )
         except Exception:
             await session.rollback()
             raise
@@ -224,6 +252,6 @@ async def apply_report(
     return ApplyResult(
         batch_id=report.batch_id,
         inserted_count=inserted,
-        duplicated_count=len(rows) - inserted,
+        duplicated_count=duplicated,
         skipped=False,
     )
