@@ -47,6 +47,12 @@ class NotAuthenticatedError(AppError):
     message = "未登录或登录已失效"
 
 
+class NotFoundError(AppError):
+    code = ErrorCode.NOT_FOUND
+    status_code = 404
+    message = "资源不存在"
+
+
 class PermissionDeniedError(AppError):
     code = ErrorCode.PERMISSION_DENIED
     status_code = 403

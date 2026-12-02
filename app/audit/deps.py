@@ -14,22 +14,21 @@
 """
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
 from typing import Annotated
 
 from fastapi import Depends, Request
 
 from app.audit.service import AuditEntry, AuditService, SqlAuditService
 from app.core.errors import AuditUnavailableError, NotAuthenticatedError
+from app.shared.principal import Principal
 from app.shared.time import now_local
 
 
-@dataclass(frozen=True, slots=True)
-class Principal:
-    """登录主体，由 CAS 登录中间件写入 request.state.principal。"""
-
-    user_id: str
-    role: str
+def get_request_principal(request: Request) -> Principal:
+    principal: Principal | None = getattr(request.state, "principal", None)
+    if principal is None:
+        raise NotAuthenticatedError()
+    return principal
 
 
 def get_audit_service() -> AuditService:
@@ -41,17 +40,24 @@ class AuditRecorder:
         self._entry = entry
         self._service = service
 
-    async def record(self, result_cnt: int | None = None, target_id: str | None = None) -> None:
+    async def record(
+        self,
+        *,
+        result_cnt: int | None = None,
+        target_id: str | None = None,
+        query_cond: str | None = None,
+        grant_id: int | None = None,
+    ) -> None:
         entry = AuditEntry(
             user_id=self._entry.user_id,
             user_role=self._entry.user_role,
             action=self._entry.action,
             client_ip=self._entry.client_ip,
             target_id=target_id or self._entry.target_id,
-            query_cond=self._entry.query_cond,
+            query_cond=query_cond or self._entry.query_cond,
             result_cnt=result_cnt,
             purpose=self._entry.purpose,
-            grant_id=self._entry.grant_id,
+            grant_id=grant_id if grant_id is not None else self._entry.grant_id,
             occurred_at=now_local(),
         )
         try:
@@ -68,11 +74,9 @@ def require_audit(
 
     async def dependency(
         request: Request,
+        principal: Annotated[Principal, Depends(get_request_principal)],
         service: Annotated[AuditService, Depends(get_audit_service)],
     ) -> AuditRecorder:
-        principal: Principal | None = getattr(request.state, "principal", None)
-        if principal is None:
-            raise NotAuthenticatedError()
         client_ip = request.client.host if request.client else "unknown"
         return AuditRecorder(
             AuditEntry(

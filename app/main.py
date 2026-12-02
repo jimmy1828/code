@@ -12,15 +12,32 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.response import fail
+from app.modules.access.router import build_router as build_access_router
+from app.modules.access.service import PersonBrief as AccessPersonBrief
+from app.modules.admin.service import find_grant
 from app.modules.ops.scheduler import build_scheduler
+from app.modules.person.service import get_person_brief as load_person_brief
 
 logger = logging.getLogger("gams")
 
 TRACE_ID_HEADER = "X-Trace-Id"
+
+
+async def resolve_person(session: AsyncSession, person_id: str) -> AccessPersonBrief | None:
+    """跨模块适配：person 服务返回自身 brief，access 只接收自己的类型。"""
+    brief = await load_person_brief(session, person_id)
+    if brief is None:
+        return None
+    return AccessPersonBrief(brief.person_id, brief.name, brief.dept_id)
+
+
+async def check_grant(session: AsyncSession, user_id: str, targets: frozenset[str]) -> int | None:
+    return await find_grant(session, user_id=user_id, targets=targets)
 
 
 async def app_error_handler(request: Request, exc: Exception) -> JSONResponse:
@@ -85,6 +102,10 @@ def create_app() -> FastAPI:
 
     app.add_exception_handler(AppError, app_error_handler)
     app.add_exception_handler(Exception, unhandled_error_handler)
+
+    app.include_router(
+        build_access_router(resolve_person=resolve_person, grant_checker=check_grant)
+    )
 
     @app.get("/healthz", tags=["ops"])
     async def healthz(request: Request) -> dict[str, Any]:

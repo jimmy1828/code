@@ -1,0 +1,273 @@
+"""通行流水查询：时间段校验、数据范围判定（ABAC 只在本层）与分页取数。
+
+跨模块协作通过注入的 resolve_person / grant_checker 完成，禁止 import 其他模块 ORM。
+"""
+
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
+
+from sqlalchemy import text
+from sqlalchemy.engine import Row
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.errors import (
+    InvalidParamError,
+    NotFoundError,
+    RangeTooWideError,
+    ScopeNotAllowedError,
+)
+from app.shared.principal import Principal
+
+MAX_RANGE_DAYS = 90
+MAX_PAGE_SIZE = 200
+DEFAULT_PAGE_SIZE = 50
+GLOBAL_ROLES = frozenset({"sys_admin", "security_admin", "audit_admin"})
+TIME_FORMAT = "%Y-%m-%d %H:%M:%S.%f"
+
+_RECORD_SELECT = (
+    "SELECT r.person_id, r.gate_id, p.gate_name, r.access_time, r.direction, "
+    "r.auth_type, r.result, r.device_id, r.source_system "
+    "FROM access_records r LEFT JOIN access_points p ON p.gate_id = r.gate_id "
+)
+_PERSON_RECORDS_SQL = text(
+    _RECORD_SELECT
+    + "WHERE r.person_id = :person_id AND r.access_time >= :start AND r.access_time < :end "
+    "ORDER BY r.access_time DESC LIMIT :limit OFFSET :offset"
+)
+_PERSON_COUNT_SQL = text(
+    "SELECT COUNT(*) FROM access_records r "
+    "WHERE r.person_id = :person_id AND r.access_time >= :start AND r.access_time < :end"
+)
+_GATE_RECORDS_SQL = text(
+    _RECORD_SELECT
+    + "WHERE r.gate_id = :gate_id AND r.access_time >= :start AND r.access_time < :end "
+    "ORDER BY r.access_time DESC LIMIT :limit OFFSET :offset"
+)
+_GATE_COUNT_SQL = text(
+    "SELECT COUNT(*) FROM access_records r "
+    "WHERE r.gate_id = :gate_id AND r.access_time >= :start AND r.access_time < :end"
+)
+_GATE_INFO_SQL = text(
+    "SELECT gate_id, gate_name, building_id FROM access_points WHERE gate_id = :gate_id"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class PersonBrief:
+    person_id: str
+    name: str
+    dept_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class GateBrief:
+    gate_id: str
+    gate_name: str
+    building_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class DataScope:
+    dept_ids: frozenset[str] = frozenset()
+    building_ids: frozenset[str] = frozenset()
+    global_access: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class QueryResult:
+    total: int
+    page: int
+    size: int
+    items: list[dict[str, object]]
+    grant_id: int | None
+    person: PersonBrief | None = None
+    gate: GateBrief | None = None
+
+    def to_dict(self, *, mask_name: bool = True) -> dict[str, object]:
+        data: dict[str, object] = {
+            "total": self.total,
+            "page": self.page,
+            "size": self.size,
+            "items": self.items,
+        }
+        if self.grant_id is not None:
+            data["grant_id"] = self.grant_id
+        if self.person is not None:
+            data["person"] = {
+                "person_id": self.person.person_id,
+                "name": _mask(self.person.name) if mask_name else self.person.name,
+                "dept_id": self.person.dept_id,
+            }
+        if self.gate is not None:
+            data["gate"] = {
+                "gate_id": self.gate.gate_id,
+                "gate_name": self.gate.gate_name,
+                "building_id": self.gate.building_id,
+            }
+        return data
+
+
+PersonResolver = Callable[[AsyncSession, str], Awaitable[PersonBrief | None]]
+GrantChecker = Callable[[AsyncSession, str, frozenset[str]], Awaitable[int | None]]
+
+
+def scope_from_principal(principal: Principal) -> DataScope:
+    return DataScope(
+        dept_ids=frozenset(principal.dept_ids),
+        building_ids=frozenset(principal.building_ids),
+        global_access=principal.role in GLOBAL_ROLES,
+    )
+
+
+def _mask(name: str) -> str:
+    if len(name) <= 1:
+        return name
+    return name[0] + "*" * (len(name) - 1)
+
+
+def _validate_window(start: datetime, end: datetime, page: int, size: int) -> None:
+    if end <= start:
+        raise InvalidParamError("结束时间必须晚于开始时间")
+    if end - start > timedelta(days=MAX_RANGE_DAYS):
+        raise RangeTooWideError(f"查询跨度不得超过 {MAX_RANGE_DAYS} 天")
+    if page < 1:
+        raise InvalidParamError("页码必须大于等于 1")
+    if not 1 <= size <= MAX_PAGE_SIZE:
+        raise InvalidParamError(f"每页条数必须在 1 到 {MAX_PAGE_SIZE} 之间")
+
+
+async def _grant_for(
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    scope: DataScope,
+    targets: frozenset[str],
+    allowed_by_scope: bool,
+    grant_checker: GrantChecker,
+) -> int | None:
+    if scope.global_access or allowed_by_scope:
+        return None
+    grant_id = await grant_checker(session, principal.user_id, targets)
+    if grant_id is None:
+        raise ScopeNotAllowedError()
+    return grant_id
+
+
+async def get_gate_brief(session: AsyncSession, gate_id: str) -> GateBrief | None:
+    row = (await session.execute(_GATE_INFO_SQL, {"gate_id": gate_id})).first()
+    if row is None:
+        return None
+    return GateBrief(gate_id=row[0], gate_name=row[1], building_id=row[2])
+
+
+def _records(rows: Sequence[Row[Any]]) -> list[dict[str, object]]:
+    items: list[dict[str, object]] = []
+    for row in rows:
+        access_time = row[3]
+        items.append(
+            {
+                "person_id": row[0],
+                "gate_id": row[1],
+                "gate_name": row[2],
+                "access_time": access_time.strftime(TIME_FORMAT)[:-3]
+                if isinstance(access_time, datetime)
+                else str(access_time),
+                "direction": row[4],
+                "auth_type": row[5],
+                "result": row[6],
+                "device_id": row[7],
+                "source_system": row[8],
+            }
+        )
+    return items
+
+
+async def query_by_person(
+    session: AsyncSession,
+    *,
+    person_id: str,
+    start: datetime,
+    end: datetime,
+    principal: Principal,
+    resolve_person: PersonResolver,
+    grant_checker: GrantChecker,
+    page: int = 1,
+    size: int = DEFAULT_PAGE_SIZE,
+) -> QueryResult:
+    _validate_window(start, end, page, size)
+    person = await resolve_person(session, person_id)
+    if person is None:
+        raise NotFoundError("人员不存在")
+
+    scope = scope_from_principal(principal)
+    grant_id = await _grant_for(
+        session,
+        principal=principal,
+        scope=scope,
+        targets=frozenset({person.dept_id}),
+        allowed_by_scope=person.dept_id in scope.dept_ids,
+        grant_checker=grant_checker,
+    )
+
+    params = {"person_id": person_id, "start": start, "end": end}
+    total = int((await session.scalar(_PERSON_COUNT_SQL, params)) or 0)
+    rows = (
+        await session.execute(
+            _PERSON_RECORDS_SQL,
+            {**params, "limit": size, "offset": (page - 1) * size},
+        )
+    ).all()
+    return QueryResult(
+        total=total,
+        page=page,
+        size=size,
+        items=_records(rows),
+        grant_id=grant_id,
+        person=person,
+    )
+
+
+async def query_by_gate(
+    session: AsyncSession,
+    *,
+    gate_id: str,
+    start: datetime,
+    end: datetime,
+    principal: Principal,
+    grant_checker: GrantChecker,
+    page: int = 1,
+    size: int = DEFAULT_PAGE_SIZE,
+) -> QueryResult:
+    _validate_window(start, end, page, size)
+    gate = await get_gate_brief(session, gate_id)
+    if gate is None:
+        raise NotFoundError("门点不存在")
+
+    scope = scope_from_principal(principal)
+    grant_id = await _grant_for(
+        session,
+        principal=principal,
+        scope=scope,
+        targets=frozenset({gate.building_id}),
+        allowed_by_scope=gate.building_id in scope.building_ids,
+        grant_checker=grant_checker,
+    )
+
+    params = {"gate_id": gate_id, "start": start, "end": end}
+    total = int((await session.scalar(_GATE_COUNT_SQL, params)) or 0)
+    rows = (
+        await session.execute(
+            _GATE_RECORDS_SQL,
+            {**params, "limit": size, "offset": (page - 1) * size},
+        )
+    ).all()
+    return QueryResult(
+        total=total,
+        page=page,
+        size=size,
+        items=_records(rows),
+        grant_id=grant_id,
+        gate=gate,
+    )
