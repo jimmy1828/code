@@ -22,7 +22,16 @@ class AuditLog(AuditBase):
     user_id: Mapped[str] = mapped_column(String(32), nullable=False)
     user_role: Mapped[str] = mapped_column(String(32), nullable=False)
     action: Mapped[str] = mapped_column(
-        String(32), nullable=False, comment="QUERY/VERIFY/EXPORT/TRACE"
+        String(32),
+        nullable=False,
+        comment="QUERY/VERIFY/EXPORT/TRACE/GRANT_APPLY/GRANT_APPROVE/GRANT_REJECT",
+    )
+    outcome: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default="SUCCESS",
+        server_default="SUCCESS",
+        comment="ATTEMPT（已发起）/ SUCCESS（变更已提交或数据已返回）",
     )
     target_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     query_cond: Mapped[str | None] = mapped_column(String(512), nullable=True)

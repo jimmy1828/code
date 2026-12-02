@@ -29,5 +29,11 @@ class AuthGrant(Base):
     )
     purpose: Mapped[str | None] = mapped_column(String(16), nullable=True)
     created_at: Mapped[datetime] = mapped_column(mysql.DATETIME(fsp=3), nullable=False)
+    decided_at: Mapped[datetime | None] = mapped_column(
+        mysql.DATETIME(fsp=3), nullable=True, comment="审批时间（批准或拒绝）"
+    )
+    decision_note: Mapped[str | None] = mapped_column(
+        String(255), nullable=True, comment="审批意见，拒绝时必填"
+    )
 
     __table_args__ = (Index("idx_grant_applicant_time", "applicant_id", "created_at"),)

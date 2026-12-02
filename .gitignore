@@ -1,4 +1,6 @@
 .env
+deploy/.env
+deploy/nginx/certs/
 .venv/
 __pycache__/
 *.py[cod]

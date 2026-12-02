@@ -11,6 +11,8 @@
         return ok(records)
 
 `await audit.record(...)` 一旦抛出异常，请求直接以 503 结束，数据不会到达前端。
+变更类操作：提交前先记 `outcome="ATTEMPT"`（失败即回滚），提交成功后再补记
+`outcome="SUCCESS"`；只有 ATTEMPT 而无 SUCCESS，即表示事务未成功提交。
 """
 
 from collections.abc import Awaitable, Callable
@@ -47,12 +49,14 @@ class AuditRecorder:
         target_id: str | None = None,
         query_cond: str | None = None,
         grant_id: int | None = None,
+        outcome: str | None = None,
     ) -> None:
         entry = AuditEntry(
             user_id=self._entry.user_id,
             user_role=self._entry.user_role,
             action=self._entry.action,
             client_ip=self._entry.client_ip,
+            outcome=outcome or self._entry.outcome,
             target_id=target_id or self._entry.target_id,
             query_cond=query_cond or self._entry.query_cond,
             result_cnt=result_cnt,

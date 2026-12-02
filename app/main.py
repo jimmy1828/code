@@ -22,6 +22,7 @@ from app.core.errors import AppError
 from app.core.response import fail
 from app.modules.access.router import build_router as build_access_router
 from app.modules.access.service import PersonBrief as AccessPersonBrief
+from app.modules.admin.router import router as admin_router
 from app.modules.admin.service import find_grant
 from app.modules.ops.scheduler import build_scheduler
 from app.modules.person.service import get_person_brief as load_person_brief
@@ -112,6 +113,7 @@ def create_app(session_store: SessionStore | None = None) -> FastAPI:
     app.add_middleware(SessionMiddleware, store=store, cookie_name=settings.session_cookie_name)
 
     app.include_router(auth_router)
+    app.include_router(admin_router)
     app.include_router(
         build_access_router(resolve_person=resolve_person, grant_checker=check_grant)
     )

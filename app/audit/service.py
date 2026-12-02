@@ -20,6 +20,7 @@ class AuditEntry:
     user_role: str
     action: str
     client_ip: str
+    outcome: str = "SUCCESS"
     target_id: str | None = None
     query_cond: str | None = None
     result_cnt: int | None = None
@@ -43,6 +44,7 @@ class SqlAuditService:
                     user_id=entry.user_id,
                     user_role=entry.user_role,
                     action=entry.action,
+                    outcome=entry.outcome,
                     target_id=entry.target_id,
                     query_cond=entry.query_cond,
                     result_cnt=entry.result_cnt,
