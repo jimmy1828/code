@@ -5,7 +5,8 @@
 
 import logging
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -15,6 +16,7 @@ from fastapi.responses import JSONResponse, Response
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.response import fail
+from app.modules.ops.scheduler import build_scheduler
 
 logger = logging.getLogger("gams")
 
@@ -34,6 +36,21 @@ async def unhandled_error_handler(request: Request, exc: Exception) -> JSONRespo
     return JSONResponse(status_code=500, content=fail(AppError(), trace_id))
 
 
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """启动定时任务（队列轮询、分区预建）；测试环境不启动，避免后台任务干扰用例。"""
+    scheduler = None
+    if get_settings().env != "test":
+        scheduler = build_scheduler()
+        scheduler.start()
+        logger.info("定时任务已启动 jobs=%s", [job.id for job in scheduler.get_jobs()])
+    try:
+        yield
+    finally:
+        if scheduler is not None:
+            scheduler.shutdown(wait=False)
+
+
 def create_app() -> FastAPI:
     settings = get_settings()
 
@@ -43,6 +60,7 @@ def create_app() -> FastAPI:
         docs_url="/docs" if settings.docs_enabled else None,
         redoc_url=None,
         openapi_url="/openapi.json" if settings.docs_enabled else None,
+        lifespan=lifespan,
     )
 
     if settings.allowed_origins:
