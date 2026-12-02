@@ -14,6 +14,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth.middleware import SessionMiddleware
+from app.auth.router import router as auth_router
+from app.auth.session import SessionStore, build_redis_store
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.response import fail
@@ -68,8 +71,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             scheduler.shutdown(wait=False)
 
 
-def create_app() -> FastAPI:
+def create_app(session_store: SessionStore | None = None) -> FastAPI:
     settings = get_settings()
+    store = session_store if session_store is not None else build_redis_store()
 
     app = FastAPI(
         title="高校门禁信息综合管理系统",
@@ -79,6 +83,7 @@ def create_app() -> FastAPI:
         openapi_url="/openapi.json" if settings.docs_enabled else None,
         lifespan=lifespan,
     )
+    app.state.session_store = store
 
     if settings.allowed_origins:
         app.add_middleware(
@@ -103,6 +108,10 @@ def create_app() -> FastAPI:
     app.add_exception_handler(AppError, app_error_handler)
     app.add_exception_handler(Exception, unhandled_error_handler)
 
+    # 会话中间件后注册 → 先执行：先解析主体，再进入路由依赖
+    app.add_middleware(SessionMiddleware, store=store, cookie_name=settings.session_cookie_name)
+
+    app.include_router(auth_router)
     app.include_router(
         build_access_router(resolve_person=resolve_person, grant_checker=check_grant)
     )

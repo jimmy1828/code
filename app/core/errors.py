@@ -20,6 +20,7 @@ class ErrorCode(IntEnum):
     INGEST_REJECTED = 42203
     INTERNAL_ERROR = 50001
     AUDIT_UNAVAILABLE = 50301
+    AUTH_UNAVAILABLE = 50302
 
 
 class AppError(Exception):
@@ -97,3 +98,11 @@ class IngestRejectedError(AppError):
     code = ErrorCode.INGEST_REJECTED
     status_code = 422
     message = "批次未通过校验，已整批拒收"
+
+
+class AuthUnavailableError(AppError):
+    """统一身份认证服务不可达或返回异常，无法确认身份。"""
+
+    code = ErrorCode.AUTH_UNAVAILABLE
+    status_code = 503
+    message = "统一身份认证服务暂不可用"

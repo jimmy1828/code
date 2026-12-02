@@ -29,6 +29,11 @@ class Settings(BaseSettings):
 
     cas_base_url: str
     cas_service: str
+    cas_timeout_seconds: float = 5.0
+
+    # 会话：Redis 存储，Cookie 只放随机会话号；生产强制 Secure
+    session_ttl_seconds: int = 8 * 3600
+    session_cookie_name: str = "gams_session"
 
     abac_max_span_days: int = 31
     abac_max_rows: int = 500
@@ -53,11 +58,11 @@ class Settings(BaseSettings):
             raise ValueError("CAS service 必须是配置中写死的绝对地址，禁止由请求参数决定")
         return value
 
-    @field_validator("abac_max_span_days", "abac_max_rows")
+    @field_validator("abac_max_span_days", "abac_max_rows", "session_ttl_seconds")
     @classmethod
     def _positive_limit(cls, value: int) -> int:
         if value <= 0:
-            raise ValueError("ABAC 阈值必须为正整数")
+            raise ValueError("ABAC 阈值与会话有效期必须为正整数")
         return value
 
     @model_validator(mode="after")
