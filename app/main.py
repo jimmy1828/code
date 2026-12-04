@@ -24,6 +24,9 @@ from app.modules.access.router import build_router as build_access_router
 from app.modules.access.service import PersonBrief as AccessPersonBrief
 from app.modules.admin.router import router as admin_router
 from app.modules.admin.service import find_grant
+from app.modules.ops.queue import recover_stale_processing
+from app.modules.ops.router import router as ops_router
+from app.modules.ops.scanner import scan_staging_once
 from app.modules.ops.scheduler import build_scheduler
 from app.modules.person.service import get_person_brief as load_person_brief
 
@@ -59,9 +62,23 @@ async def unhandled_error_handler(request: Request, exc: Exception) -> JSONRespo
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """启动定时任务（队列轮询、分区预建）；测试环境不启动，避免后台任务干扰用例。"""
+    """启动定时任务（队列轮询、staging 扫描、分区预建）；测试环境不启动，避免干扰用例。
+
+    启动兜底顺序：回收陈旧「处理中」→ 全量补扫一次 → 启动调度。
+    任一兜底步骤失败只记错误类型，不阻止应用启动（避免 staging 权限问题拖垮 API）。
+    """
     scheduler = None
     if get_settings().env != "test":
+        try:
+            recovered = await recover_stale_processing()
+            if recovered:
+                logger.warning("已回收陈旧处理中队列行 count=%s", recovered)
+        except Exception as exc:
+            logger.error("回收陈旧队列失败 type=%s", type(exc).__name__)
+        try:
+            await scan_staging_once(full=True)
+        except Exception as exc:
+            logger.error("启动全量扫描失败 type=%s", type(exc).__name__)
         scheduler = build_scheduler()
         scheduler.start()
         logger.info("定时任务已启动 jobs=%s", [job.id for job in scheduler.get_jobs()])
@@ -114,6 +131,7 @@ def create_app(session_store: SessionStore | None = None) -> FastAPI:
 
     app.include_router(auth_router)
     app.include_router(admin_router)
+    app.include_router(ops_router)
     app.include_router(
         build_access_router(resolve_person=resolve_person, grant_checker=check_grant)
     )

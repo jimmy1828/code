@@ -13,19 +13,31 @@ import json
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
-from sqlalchemy import bindparam, text
+from sqlalchemy import Select, bindparam, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.db import get_session_factory
-from app.core.errors import IngestRejectedError, InvalidParamError
-from app.modules.ops.models import IngestBatch
+from app.core.errors import (
+    IngestRejectedError,
+    InvalidParamError,
+    NotFoundError,
+    PermissionDeniedError,
+)
+from app.modules.ops.models import IngestBatch, IngestQueue
 from app.modules.ops.partitions import ensure_month_partition
+from app.shared.principal import Principal
 from app.shared.time import now_local
 
 STATUS_WRITING = 4
 STATUS_DONE = 5
+STATUS_REJECTED = 6
+
+# 拒收原因只允许接入层生成的「分类:字段:原因」短串，超长截断
+REASON_MAX_LEN = 512
+BATCH_ID_MAX_LEN = 64
+SUPPORTED_DATASET = "access_records"
 
 # 单次 executemany 的行数，避免单条 SQL 过大
 CHUNK_SIZE = 5000
@@ -80,6 +92,20 @@ class ApplyResult:
     inserted_count: int
     duplicated_count: int
     skipped: bool
+
+
+@dataclass(frozen=True, slots=True)
+class RejectedReport:
+    """接入层 report.json 中登记「整批拒收」需要的字段（不含行内容）。"""
+
+    batch_id: str
+    source_system: str
+    dataset: str
+    declared_count: int
+    received_count: int
+    accepted_count: int
+    rejected_count: int
+    first_reason: str | None
 
 
 def load_report(report_path: Path) -> BatchReport:
@@ -255,3 +281,414 @@ async def apply_report(
         duplicated_count=duplicated,
         skipped=False,
     )
+
+
+def _count(payload: dict[str, Any], key: str) -> int:
+    try:
+        return int(payload.get(key) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _read_rejected_report(report_path: Path) -> RejectedReport | None:
+    """读取无效报告的最小字段；结构损坏或批次号非法返回 None（不写库）。"""
+    try:
+        payload = json.loads(report_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+
+    batch_id = payload.get("batch_id")
+    if not isinstance(batch_id, str) or not batch_id or len(batch_id) > BATCH_ID_MAX_LEN:
+        return None
+    if payload.get("dataset") != SUPPORTED_DATASET:
+        return None
+
+    reason = payload.get("first_reason")
+    return RejectedReport(
+        batch_id=batch_id,
+        source_system=str(payload.get("source_system") or ""),
+        dataset=SUPPORTED_DATASET,
+        declared_count=_count(payload, "declared_count"),
+        received_count=_count(payload, "received_count"),
+        accepted_count=_count(payload, "accepted_count"),
+        rejected_count=_count(payload, "rejected_count"),
+        first_reason=str(reason) if reason else None,
+    )
+
+
+async def record_rejected_report(
+    report_path: Path,
+    *,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+    reason: str | None = None,
+) -> bool:
+    """把校验未通过的批次登记为「整批拒收」（status=6），返回是否写入/更新。
+
+    已完成的批次（status=5）不允许降级为拒收；重复登记只更新状态与计数，不新增行。
+    reject_reason 只取接入层生成的短串或调用方给定的固定原因，禁止写入人员标识或行内容。
+    """
+    report = _read_rejected_report(report_path)
+    if report is None:
+        return False
+
+    factory = session_factory or get_session_factory()
+    now = now_local()
+    text_reason = reason or report.first_reason or "未通过校验"
+    reject_reason = text_reason[:REASON_MAX_LEN]
+    staging_path = str(report_path.parent)
+
+    async with factory() as session:
+        existing = await session.get(IngestBatch, report.batch_id)
+        if existing is not None:
+            if existing.status == STATUS_DONE:
+                return False
+            if existing.status == STATUS_REJECTED and existing.reject_reason == reject_reason:
+                # 已登记为同一原因，避免扫描器每轮重复提交
+                return False
+            existing.status = STATUS_REJECTED
+            existing.declared_count = report.declared_count
+            existing.received_count = report.received_count
+            existing.accepted_count = report.accepted_count
+            existing.rejected_count = report.rejected_count
+            existing.reject_reason = reject_reason
+            existing.staging_path = staging_path
+            existing.finished_at = now
+            await session.commit()
+            return True
+
+        session.add(
+            IngestBatch(
+                batch_id=report.batch_id,
+                source_system=report.source_system,
+                dataset=report.dataset,
+                declared_count=report.declared_count,
+                received_count=report.received_count,
+                accepted_count=report.accepted_count,
+                rejected_count=report.rejected_count,
+                status=STATUS_REJECTED,
+                reject_reason=reject_reason,
+                staging_path=staging_path,
+                started_at=now,
+                finished_at=now,
+            )
+        )
+        await session.commit()
+        return True
+
+
+# ---- 接入批次运维查询与重试（P0） ----
+
+# 与 queue.py 的队列状态保持一致；service 被 queue 导入，不能反向 import queue
+QUEUE_STATUS_PENDING = 1
+QUEUE_STATUS_FAILED = 4
+
+OPS_READ_ROLES = frozenset({"sys_admin", "security_admin", "audit_admin"})
+OPS_RETRY_ROLES = frozenset({"sys_admin", "security_admin"})
+
+BATCH_STATUS_TEXT: dict[int, str] = {
+    1: "待校验",
+    2: "校验中",
+    3: "校验通过",
+    4: "入库中",
+    5: "完成",
+    6: "整批拒收",
+}
+
+BATCH_PAGE_SIZE = 20
+BATCH_MAX_PAGE_SIZE = 100
+_QUEUE_ERROR_TYPE_MAX = 64
+
+
+class AuditWriter(Protocol):
+    """审计记录器（由路由层 require_audit 提供，action 已在依赖中确定）。"""
+
+    async def record(
+        self,
+        *,
+        result_cnt: int | None = None,
+        target_id: str | None = None,
+        query_cond: str | None = None,
+        grant_id: int | None = None,
+        outcome: str | None = None,
+    ) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class BatchView:
+    batch_id: str
+    source_system: str
+    dataset: str
+    declared_count: int
+    received_count: int
+    accepted_count: int
+    rejected_count: int
+    status: int
+    reject_reason: str | None
+    started_at: datetime
+    finished_at: datetime | None
+    queue_status: int | None
+    queue_retry_count: int | None
+    queue_last_error: str | None
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "batch_id": self.batch_id,
+            "source_system": self.source_system,
+            "dataset": self.dataset,
+            "declared_count": self.declared_count,
+            "received_count": self.received_count,
+            "accepted_count": self.accepted_count,
+            "rejected_count": self.rejected_count,
+            "status": self.status,
+            "status_text": BATCH_STATUS_TEXT.get(self.status, "未知"),
+            "reject_reason": self.reject_reason,
+            "started_at": self.started_at.isoformat(sep=" "),
+            "finished_at": self.finished_at.isoformat(sep=" ") if self.finished_at else None,
+            "queue": {
+                "status": self.queue_status,
+                "retry_count": self.queue_retry_count,
+                # 只返回异常类型，不返回可能夹带路径/内容的完整消息
+                "last_error_type": self.queue_last_error,
+            },
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class BatchPage:
+    total: int
+    page: int
+    size: int
+    items: list[BatchView]
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "total": self.total,
+            "page": self.page,
+            "size": self.size,
+            "items": [item.to_dict() for item in self.items],
+        }
+
+
+_BATCH_COLUMNS = (
+    IngestBatch.batch_id,
+    IngestBatch.source_system,
+    IngestBatch.dataset,
+    IngestBatch.declared_count,
+    IngestBatch.received_count,
+    IngestBatch.accepted_count,
+    IngestBatch.rejected_count,
+    IngestBatch.status,
+    IngestBatch.reject_reason,
+    IngestBatch.started_at,
+    IngestBatch.finished_at,
+    IngestQueue.status,
+    IngestQueue.retry_count,
+    IngestQueue.last_error,
+)
+
+
+def _error_type(value: str | None) -> str | None:
+    if not value:
+        return None
+    return value.split(":", 1)[0].strip()[:_QUEUE_ERROR_TYPE_MAX] or None
+
+
+def _view_batch(row: Any) -> BatchView:
+    return BatchView(
+        batch_id=str(row[0]),
+        source_system=str(row[1]),
+        dataset=str(row[2]),
+        declared_count=int(row[3]),
+        received_count=int(row[4]),
+        accepted_count=int(row[5]),
+        rejected_count=int(row[6]),
+        status=int(row[7]),
+        reject_reason=row[8],
+        started_at=row[9],
+        finished_at=row[10],
+        queue_status=int(row[11]) if row[11] is not None else None,
+        queue_retry_count=int(row[12]) if row[12] is not None else None,
+        queue_last_error=_error_type(row[13]),
+    )
+
+
+def _batch_stmt(
+    *,
+    source_system: str | None,
+    status: int | None,
+    dataset: str | None,
+    batch_id: str | None = None,
+) -> Select[Any]:
+    stmt = (
+        select(*_BATCH_COLUMNS)
+        .select_from(IngestBatch)
+        .outerjoin(IngestQueue, IngestQueue.batch_id == IngestBatch.batch_id)
+    )
+    if batch_id is not None:
+        stmt = stmt.where(IngestBatch.batch_id == batch_id)
+    if source_system is not None:
+        stmt = stmt.where(IngestBatch.source_system == source_system)
+    if status is not None:
+        stmt = stmt.where(IngestBatch.status == status)
+    if dataset is not None:
+        stmt = stmt.where(IngestBatch.dataset == dataset)
+    return stmt
+
+
+def _count_stmt(
+    *, source_system: str | None, status: int | None, dataset: str | None
+) -> Select[Any]:
+    stmt = select(func.count()).select_from(IngestBatch)
+    if source_system is not None:
+        stmt = stmt.where(IngestBatch.source_system == source_system)
+    if status is not None:
+        stmt = stmt.where(IngestBatch.status == status)
+    if dataset is not None:
+        stmt = stmt.where(IngestBatch.dataset == dataset)
+    return stmt
+
+
+async def _fetch_batch(session: AsyncSession, batch_id: str) -> BatchView | None:
+    row = (
+        await session.execute(
+            _batch_stmt(source_system=None, status=None, dataset=None, batch_id=batch_id)
+        )
+    ).first()
+    return _view_batch(row) if row is not None else None
+
+
+def _require_read_role(principal: Principal) -> None:
+    if principal.role not in OPS_READ_ROLES:
+        raise PermissionDeniedError("仅系统管理员、安全管理员或审计管理员可查询接入批次")
+
+
+async def list_ingest_batches(
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    audit: AuditWriter,
+    source_system: str | None = None,
+    status: int | None = None,
+    dataset: str | None = None,
+    page: int = 1,
+    size: int = BATCH_PAGE_SIZE,
+) -> BatchPage:
+    """分页查询接入批次；先成功写审计再返回（fail-closed）。"""
+    _require_read_role(principal)
+    if status is not None and status not in BATCH_STATUS_TEXT:
+        raise InvalidParamError("批次状态取值不合法")
+    if not 1 <= size <= BATCH_MAX_PAGE_SIZE:
+        raise InvalidParamError(f"每页条数必须在 1 到 {BATCH_MAX_PAGE_SIZE} 之间")
+
+    total = int(
+        (
+            await session.scalar(
+                _count_stmt(source_system=source_system, status=status, dataset=dataset)
+            )
+        )
+        or 0
+    )
+    rows = (
+        await session.execute(
+            _batch_stmt(source_system=source_system, status=status, dataset=dataset)
+            .order_by(IngestBatch.started_at.desc(), IngestBatch.batch_id.desc())
+            .limit(size)
+            .offset((page - 1) * size)
+        )
+    ).all()
+
+    await audit.record(
+        result_cnt=len(rows),
+        query_cond=(
+            f"source={source_system};status={status};dataset={dataset};page={page};size={size}"
+        ),
+    )
+    return BatchPage(total=total, page=page, size=size, items=[_view_batch(row) for row in rows])
+
+
+async def get_ingest_batch(
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    audit: AuditWriter,
+    batch_id: str,
+) -> BatchView:
+    """按批次号查询详情；不存在时也先留痕再抛 404。"""
+    _require_read_role(principal)
+    view = await _fetch_batch(session, batch_id)
+    if view is None:
+        await audit.record(result_cnt=0, target_id=batch_id)
+        raise NotFoundError("接入批次不存在")
+
+    await audit.record(result_cnt=1, target_id=batch_id)
+    return view
+
+
+async def retry_ingest_batch(
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    audit: AuditWriter,
+    batch_id: str,
+) -> BatchView:
+    """把失败批次重新置为待处理；提交前记 ATTEMPT、提交后补记 SUCCESS。"""
+    if principal.role not in OPS_RETRY_ROLES:
+        raise PermissionDeniedError("仅系统管理员或安全管理员可重试接入批次")
+
+    row = (
+        await session.execute(
+            select(IngestQueue.queue_id, IngestQueue.status)
+            .where(IngestQueue.batch_id == batch_id)
+            .order_by(IngestQueue.queue_id.desc())
+            .limit(1)
+        )
+    ).first()
+    if row is None:
+        if await _fetch_batch(session, batch_id) is None:
+            await audit.record(result_cnt=0, target_id=batch_id)
+            raise NotFoundError("接入批次不存在")
+        await audit.record(result_cnt=0, target_id=batch_id)
+        raise InvalidParamError("批次尚未入队，无需重试")
+
+    queue_id = int(row[0])
+    if int(row[1]) != QUEUE_STATUS_FAILED:
+        await audit.record(result_cnt=0, target_id=batch_id)
+        raise InvalidParamError("仅失败的批次可重试")
+
+    try:
+        result = await session.execute(
+            update(IngestQueue)
+            .where(
+                IngestQueue.queue_id == queue_id,
+                IngestQueue.status == QUEUE_STATUS_FAILED,
+            )
+            .values(
+                status=QUEUE_STATUS_PENDING,
+                retry_count=IngestQueue.retry_count + 1,
+                last_error=None,
+                updated_at=now_local(),
+            )
+        )
+        if (getattr(result, "rowcount", 0) or 0) != 1:
+            raise InvalidParamError("批次已被处理，请刷新后重试")
+        await audit.record(
+            target_id=batch_id,
+            query_cond=f"queue_id={queue_id}",
+            outcome="ATTEMPT",
+        )
+        await session.commit()
+    except Exception:
+        await session.rollback()
+        raise
+
+    await audit.record(
+        target_id=batch_id,
+        query_cond=f"queue_id={queue_id}",
+        outcome="SUCCESS",
+    )
+    view = await _fetch_batch(session, batch_id)
+    if view is None:  # pragma: no cover - 刚更新即丢失属于存储异常
+        raise NotFoundError("接入批次不存在")
+    return view

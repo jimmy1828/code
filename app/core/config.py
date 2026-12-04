@@ -42,6 +42,14 @@ class Settings(BaseSettings):
     ingest_window_start: str = "22:00"
     ingest_window_end: str = "06:00"
 
+    # staging 扫描入队：周期、回看窗口（0 表示不按时间过滤）、静默期与单轮上限
+    ingest_scan_enabled: bool = True
+    ingest_scan_interval_seconds: int = 60
+    ingest_scan_lookback_hours: int = 72
+    ingest_scan_settle_seconds: int = 30
+    ingest_scan_max_reports: int = 200
+    ingest_stale_processing_minutes: int = 30
+
     @field_validator("cors_origins")
     @classmethod
     def _no_wildcard_origin(cls, value: str) -> str:
@@ -58,11 +66,26 @@ class Settings(BaseSettings):
             raise ValueError("CAS service 必须是配置中写死的绝对地址，禁止由请求参数决定")
         return value
 
-    @field_validator("abac_max_span_days", "abac_max_rows", "session_ttl_seconds")
+    @field_validator(
+        "abac_max_span_days",
+        "abac_max_rows",
+        "session_ttl_seconds",
+        "ingest_scan_interval_seconds",
+        "ingest_scan_settle_seconds",
+        "ingest_scan_max_reports",
+        "ingest_stale_processing_minutes",
+    )
     @classmethod
     def _positive_limit(cls, value: int) -> int:
         if value <= 0:
-            raise ValueError("ABAC 阈值与会话有效期必须为正整数")
+            raise ValueError("ABAC 阈值、会话有效期与接入扫描参数必须为正整数")
+        return value
+
+    @field_validator("ingest_scan_lookback_hours")
+    @classmethod
+    def _non_negative_hours(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("接入扫描回看窗口必须为非负整数")
         return value
 
     @model_validator(mode="after")

@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Index, Integer, SmallInteger, String
+from sqlalchemy import BigInteger, Index, Integer, SmallInteger, String, UniqueConstraint
 from sqlalchemy.dialects import mysql
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -56,5 +56,5 @@ class IngestQueue(Base):
 
     __table_args__ = (
         Index("idx_queue_status_time", "status", "enqueued_at"),
-        Index("idx_queue_batch", "batch_id"),
+        UniqueConstraint("batch_id", name="uk_queue_batch"),
     )

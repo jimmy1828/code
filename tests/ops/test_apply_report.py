@@ -8,7 +8,12 @@ from typing import Any
 import pytest
 
 from app.core.errors import IngestRejectedError, InvalidParamError
-from app.modules.ops.service import STATUS_DONE, apply_report
+from app.modules.ops.service import (
+    STATUS_DONE,
+    STATUS_REJECTED,
+    apply_report,
+    record_rejected_report,
+)
 
 
 class _Result:
@@ -182,3 +187,52 @@ async def test_clean_rows_must_match_accepted_count(tmp_path: Path) -> None:
 
     with pytest.raises(IngestRejectedError):
         await apply_report(report_path, session_factory=_factory(session))
+
+
+async def test_record_rejected_creates_batch(tmp_path: Path) -> None:
+    session = _Session()
+    report_path = _write_batch(tmp_path, valid=False)
+
+    recorded = await record_rejected_report(report_path, session_factory=_factory(session))
+
+    assert recorded is True
+    assert session.committed is True
+    batch = session.added[0]
+    assert batch.status == STATUS_REJECTED
+    assert batch.reject_reason == "CONSISTENCY:raw_row_id:重复"
+    assert batch.finished_at is not None
+
+
+async def test_record_rejected_reason_is_capped(tmp_path: Path) -> None:
+    session = _Session()
+    report_path = _write_batch(tmp_path, valid=False)
+
+    await record_rejected_report(report_path, session_factory=_factory(session), reason="x" * 900)
+
+    assert len(session.added[0].reject_reason) == 512
+
+
+async def test_record_rejected_never_downgrades_done_batch(tmp_path: Path) -> None:
+    class _Done:
+        def __init__(self) -> None:
+            self.status = STATUS_DONE
+            self.reject_reason = None
+
+    session = _Session(existing=_Done())
+    report_path = _write_batch(tmp_path, valid=False)
+
+    recorded = await record_rejected_report(report_path, session_factory=_factory(session))
+
+    assert recorded is False
+    assert session.existing.status == STATUS_DONE
+    assert session.existing.reject_reason is None
+    assert session.committed is False
+
+
+async def test_record_rejected_ignores_malformed_report(tmp_path: Path) -> None:
+    session = _Session()
+    path = tmp_path / "report.json"
+    path.write_text("{not json", encoding="utf-8")
+
+    assert await record_rejected_report(path, session_factory=_factory(session)) is False
+    assert session.committed is False

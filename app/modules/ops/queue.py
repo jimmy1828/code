@@ -1,20 +1,31 @@
 """入库队列：落盘批次排队 → 定时轮询写入，失败可重试。
 
 替代消息队列（AGENTS §1），由 APScheduler 周期调用 process_pending（或 process_next）。
-批次被领取后若进程中断会停在「处理中」，需人工/巡检重置，不自动抢占。
+批次被领取后若进程中断会停在「处理中」，由下次启动时的 recover_stale_processing 回收。
 """
 
+import logging
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 
 from sqlalchemy import bindparam, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.config import get_settings
 from app.core.db import get_session_factory
 from app.core.errors import IngestRejectedError
 from app.modules.ops.models import IngestQueue
-from app.modules.ops.service import ApplyResult, apply_report, load_report
+from app.modules.ops.service import (
+    ApplyResult,
+    apply_report,
+    load_report,
+    record_rejected_report,
+)
 from app.shared.time import now_local
+
+logger = logging.getLogger("gams.ops")
 
 STATUS_PENDING = 1
 STATUS_PROCESSING = 2
@@ -43,6 +54,10 @@ _LATEST_SQL = text(
 _RESET_FAILED_SQL = text(
     "UPDATE ingest_queue SET status = :pending, retry_count = retry_count + 1, "
     "last_error = NULL, updated_at = :now WHERE queue_id = :queue_id"
+)
+_RECOVER_STALE_SQL = text(
+    "UPDATE ingest_queue SET status = :pending, updated_at = :now "
+    "WHERE status = :processing AND updated_at < :cutoff"
 )
 
 
@@ -98,7 +113,15 @@ async def enqueue(
             updated_at=now,
         )
         session.add(row)
-        await session.commit()
+        try:
+            await session.commit()
+        except IntegrityError:
+            # 并发扫描/多实例同时插入：唯一约束 uk_queue_batch 拦截后退回既有行
+            await session.rollback()
+            latest = (await session.execute(_LATEST_SQL, {"batch_id": report.batch_id})).first()
+            if latest is None:
+                raise
+            return int(latest[0])
         return int(row.queue_id)
 
 
@@ -164,6 +187,11 @@ async def process_next(
             retry_count=retry_count,
             error=error,
         )
+        # 拒收也留痕：best-effort 登记 ingest_batch.status=6，失败不影响队列结果
+        try:
+            await record_rejected_report(report_path, session_factory=factory)
+        except Exception as reg_exc:
+            logger.warning("拒收登记失败 type=%s", type(reg_exc).__name__)
         return QueueResult(queue_id, batch_id, STATUS_FAILED, retry_count, None, error)
     except Exception as exc:
         retries = retry_count + 1
@@ -202,6 +230,48 @@ async def process_pending(
             break
         results.append(result)
     return results
+
+
+async def latest_status(
+    batch_id: str,
+    *,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+) -> int | None:
+    """返回该批次最新队列状态；未入队返回 None（供扫描器跳过已入队批次）。"""
+    factory = session_factory or get_session_factory()
+    async with factory() as session:
+        row = (await session.execute(_LATEST_SQL, {"batch_id": batch_id})).first()
+    return int(row[1]) if row is not None else None
+
+
+async def recover_stale_processing(
+    *,
+    stale_minutes: int | None = None,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+) -> int:
+    """回收明显超时的「处理中」行（进程崩溃残留），返回回收条数。
+
+    仅在启动时调用，不抢占正在运行的任务；apply_report 幂等，重复执行安全。
+    """
+    minutes = (
+        stale_minutes
+        if stale_minutes is not None
+        else get_settings().ingest_stale_processing_minutes
+    )
+    factory = session_factory or get_session_factory()
+    now = now_local()
+    async with factory() as session:
+        result = await session.execute(
+            _RECOVER_STALE_SQL,
+            {
+                "pending": STATUS_PENDING,
+                "processing": STATUS_PROCESSING,
+                "now": now,
+                "cutoff": now - timedelta(minutes=minutes),
+            },
+        )
+        await session.commit()
+    return int(getattr(result, "rowcount", 0) or 0)
 
 
 async def pending_count(*, session_factory: async_sessionmaker[AsyncSession] | None = None) -> int:

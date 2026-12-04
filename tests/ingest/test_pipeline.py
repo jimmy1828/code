@@ -5,10 +5,13 @@ import json
 from datetime import timedelta
 from pathlib import Path
 
+import pytest
 from tests.ingest.fakes import FakeReferenceData
 
 from app.shared.time import now_local
 from ingest.pipeline import ingest_file
+from ingest.staging import store as store_module
+from ingest.staging.store import write_report
 
 HEADER = "ALARMINFOID,ALARMTIME,CHANNELCODE,STUDENTCODE,ENTRYTYPE,ENTRYMODENAME,STATUS"
 
@@ -164,3 +167,30 @@ async def test_ingest_file_rejects_non_csv(tmp_path: Path) -> None:
         assert "CSV" in str(exc)
     else:  # pragma: no cover
         raise AssertionError("非 CSV 文件应报 ValueError")
+
+
+def test_write_report_is_atomic_and_leaves_no_tmp(tmp_path: Path) -> None:
+    """报告原子写：目标文件可解析，目录内不残留临时文件。"""
+    target = tmp_path / "batch" / "report.json"
+    write_report({"batch_id": "b-1", "valid": True, "备注": "中文不转义"}, target)
+
+    assert json.loads(target.read_text(encoding="utf-8"))["备注"] == "中文不转义"
+    assert [p.name for p in target.parent.iterdir()] == ["report.json"]
+
+
+def test_write_report_failure_keeps_previous_content(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """写入中途失败时不产生半截目标文件，旧内容保持不变。"""
+    target = tmp_path / "report.json"
+    write_report({"batch_id": "old"}, target)
+
+    def _boom(*_: object, **__: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(store_module.os, "replace", _boom)
+    with pytest.raises(OSError):
+        write_report({"batch_id": "new"}, target)
+
+    assert json.loads(target.read_text(encoding="utf-8"))["batch_id"] == "old"
+    assert [p.name for p in tmp_path.iterdir()] == ["report.json"]

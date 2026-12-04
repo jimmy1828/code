@@ -7,19 +7,50 @@ import pytest
 
 from app.modules.ops import scheduler as scheduler_module
 from app.modules.ops.queue import QueueResult
+from app.modules.ops.scanner import ScanSummary
 from app.modules.ops.scheduler import (
     JOB_PARTITION,
     JOB_QUEUE,
+    JOB_SCAN,
     _upcoming_months,
     build_scheduler,
     poll_ingest_queue,
+    scan_staging_job,
 )
 
 
-def test_scheduler_registers_two_jobs() -> None:
+def test_scheduler_registers_three_jobs() -> None:
+    scheduler = build_scheduler()
+    job_ids = {job.id for job in scheduler.get_jobs()}
+    assert job_ids == {JOB_QUEUE, JOB_PARTITION, JOB_SCAN}
+
+
+def test_scheduler_skips_scan_when_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = scheduler_module.get_settings()
+    monkeypatch.setattr(settings, "ingest_scan_enabled", False)
     scheduler = build_scheduler()
     job_ids = {job.id for job in scheduler.get_jobs()}
     assert job_ids == {JOB_QUEUE, JOB_PARTITION}
+
+
+async def test_scan_job_swallows_exceptions(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _boom(**_: Any) -> ScanSummary:
+        raise RuntimeError("staging unavailable")
+
+    monkeypatch.setattr(scheduler_module, "scan_staging_once", _boom)
+    await scan_staging_job()
+
+
+async def test_scan_job_logs_invalid(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def _fake(**_: Any) -> ScanSummary:
+        return ScanSummary(scanned=2, enqueued=1, invalid=1)
+
+    monkeypatch.setattr(scheduler_module, "scan_staging_once", _fake)
+    with caplog.at_level("WARNING", logger="gams.ops"):
+        await scan_staging_job()
+    assert "invalid=1" in caplog.text
 
 
 @pytest.mark.parametrize(

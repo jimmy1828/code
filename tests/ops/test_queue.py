@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from app.core.errors import IngestRejectedError
 from app.modules.ops import queue as queue_module
@@ -13,8 +14,10 @@ from app.modules.ops.queue import (
     STATUS_PENDING,
     STATUS_SUCCESS,
     enqueue,
+    latest_status,
     process_next,
     process_pending,
+    recover_stale_processing,
 )
 from app.modules.ops.service import ApplyResult
 
@@ -25,6 +28,11 @@ class _Rows:
 
     def first(self) -> Any:
         return self._rows[0] if self._rows else None
+
+
+class _RowCount:
+    def __init__(self, rowcount: int) -> None:
+        self.rowcount = rowcount
 
 
 class _Session:
@@ -41,6 +49,9 @@ class _Session:
         if "retry_count = retry_count + 1" in sql:
             self.state["resets"].append(dict(params))
             return _Rows([])
+        if "updated_at < :cutoff" in sql:
+            self.state["recovered"].append(dict(params))
+            return _RowCount(2)
         if "SET status = :status" in sql:
             self.state["finishes"].append(dict(params))
             return _Rows([])
@@ -80,6 +91,8 @@ def _state(**kwargs: Any) -> dict[str, Any]:
         "claimed": [],
         "added": [],
         "commits": 0,
+        "recovered": [],
+        "rolled_back": False,
     }
     state.update(kwargs)
     return state
@@ -224,3 +237,54 @@ async def test_process_pending_stops_when_queue_empty(
 
     assert len(results) == 1
     assert results[0].status == STATUS_SUCCESS
+
+
+async def test_enqueue_survives_unique_conflict(tmp_path: Path) -> None:
+    """并发插入撞唯一约束时回滚并返回既有 queue_id，不重复入队。"""
+    state = _state()
+
+    class _ConflictSession(_Session):
+        def __init__(self) -> None:
+            super().__init__(state)
+            self.conflicted = False
+
+        async def commit(self) -> None:
+            if not self.conflicted:
+                self.conflicted = True
+                # 另一实例先插入成功：fallback 查询应能看到它
+                state["latest"] = [(9, STATUS_PENDING)]
+                raise IntegrityError("INSERT ingest_queue", {}, Exception("duplicate"))
+            await super().commit()
+
+        async def rollback(self) -> None:
+            state["rolled_back"] = True
+
+    class _Ctx:
+        async def __aenter__(self) -> _ConflictSession:
+            return _ConflictSession()
+
+        async def __aexit__(self, *exc: object) -> bool:
+            return False
+
+    queue_id = await enqueue(_write_report(tmp_path), session_factory=lambda: _Ctx())
+
+    assert queue_id == 9
+    assert state["rolled_back"] is True
+
+
+async def test_recover_stale_processing_resets_rows() -> None:
+    state = _state()
+    recovered = await recover_stale_processing(stale_minutes=30, session_factory=_factory(state))
+
+    assert recovered == 2
+    assert state["recovered"][0]["pending"] == STATUS_PENDING
+    assert state["recovered"][0]["processing"] == 2
+
+
+async def test_latest_status_none_when_absent() -> None:
+    assert await latest_status("batch-x", session_factory=_factory(_state())) is None
+
+
+async def test_latest_status_returns_existing_status() -> None:
+    state = _state(latest=[(3, STATUS_FAILED)])
+    assert await latest_status("batch-x", session_factory=_factory(state)) == STATUS_FAILED

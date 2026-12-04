@@ -46,6 +46,10 @@ services:
       - /tmp
     cap_drop:
       - ALL
+    # 接入 staging 由 ingest 进程写入，app 只读扫描；宿主机路径与容器内路径必须一致，
+    # 否则 report.json 中的 clean_path 绝对路径在容器内不存在（见 docs/design/P0-ingest-pipeline.md）
+    volumes:
+      - /data/gams/staging:/data/gams/staging:ro
 
   # 主库迁移：只执行 Alembic；审计库结构由 mysql-audit 首次启动时初始化
   # 独立构建，避免只跑迁移时把 app 镜像的 HEALTHCHECK 带入（一次性任务不能有健康检查）
