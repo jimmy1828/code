@@ -6,7 +6,7 @@
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import bindparam, text
@@ -26,9 +26,16 @@ DEFAULT_PAGE_SIZE = 20
 MIN_KEYWORD_LEN = 2
 MAX_KEYWORD_LEN = 64
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S.%f"
+DATE_FORMAT = "%Y-%m-%d"
 
 GLOBAL_ROLES = frozenset({"sys_admin", "security_admin", "audit_admin"})
 READ_ROLES = frozenset(GLOBAL_ROLES | {"dept_admin", "viewer"})
+# 同意凭证属合规数据，默认仅全局角色 + 部门管理员可见；viewer 不可见。
+# 人脸引用状态定位为人员页状态列，按人员查询权限（READ_ROLES）开放。
+COMPLIANCE_ROLES = frozenset(GLOBAL_ROLES | {"dept_admin"})
+
+FACE_STATUS_LABELS = {1: "有效", 2: "已撤回", 3: "已失效"}
+PURPOSE_LABELS = {"ACCESS": "门禁通行", "ATTEND": "考勤", "TRACE": "安全追溯"}
 
 GrantChecker = Callable[[AsyncSession, str, frozenset[str]], Awaitable[int | None]]
 
@@ -65,6 +72,18 @@ _DISTINCT_DEPT_SQL = text(
 _DETAIL_SQL = text(
     "SELECT " + _COLUMNS + " FROM persons WHERE person_id = :person_id"  # noqa: S608
 )
+# 人脸引用：只取状态与时间，`feature_ref` 属敏感引用，任何接口都不返回明文
+_FACE_SQL = text(
+    "SELECT person_id, feature_version, captured_at, source_system, status, updated_at "
+    "FROM face_ref WHERE person_id = :person_id"
+)
+# 同意凭证：只追加表，按签署时间倒序；撤回以新增行表达
+_CONSENT_SQL = text(
+    "SELECT consent_id, purpose_code, consent_at, withdraw_at, evidence_ref "
+    "FROM consent WHERE person_id = :person_id "
+    "ORDER BY consent_at DESC, consent_id DESC LIMIT :limit OFFSET :offset"
+)
+_CONSENT_COUNT_SQL = text("SELECT COUNT(*) FROM consent WHERE person_id = :person_id")
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +145,78 @@ class PersonPage:
 class PersonDetail:
     person: PersonView
     grant_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class FaceStatusView:
+    """人脸特征引用状态：不含 `feature_ref` 明文，也不含任何特征本体。"""
+
+    person_id: str
+    feature_version: int | None
+    captured_at: date | None
+    source_system: str | None
+    status: int | None
+    updated_at: datetime | None
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "person_id": self.person_id,
+            "has_record": self.status is not None,
+            "status": self.status,
+            "status_label": (
+                FACE_STATUS_LABELS.get(self.status, "未知") if self.status is not None else "无记录"
+            ),
+            "feature_version": self.feature_version,
+            "captured_at": self.captured_at.strftime(DATE_FORMAT)
+            if self.captured_at is not None
+            else None,
+            "source_system": self.source_system,
+            "updated_at": self.updated_at.strftime(TIME_FORMAT)[:-3]
+            if self.updated_at is not None
+            else None,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ConsentView:
+    consent_id: int
+    purpose_code: str
+    consent_at: datetime
+    withdraw_at: datetime | None
+    evidence_ref: str
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "consent_id": self.consent_id,
+            "purpose_code": self.purpose_code,
+            "purpose_label": PURPOSE_LABELS.get(self.purpose_code, "其他用途"),
+            "consent_at": self.consent_at.strftime(TIME_FORMAT)[:-3],
+            "withdraw_at": self.withdraw_at.strftime(TIME_FORMAT)[:-3]
+            if self.withdraw_at is not None
+            else None,
+            "active": self.withdraw_at is None,
+            "evidence_ref": self.evidence_ref,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ConsentPage:
+    total: int
+    page: int
+    size: int
+    items: list[ConsentView]
+    grant_id: int | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        data: dict[str, object] = {
+            "total": self.total,
+            "page": self.page,
+            "size": self.size,
+            "items": [item.to_dict() for item in self.items],
+        }
+        if self.grant_id is not None:
+            data["grant_id"] = self.grant_id
+        return data
 
 
 async def get_person_brief(session: AsyncSession, person_id: str) -> PersonBrief | None:
@@ -274,3 +365,101 @@ async def get_person_detail(
     if grant_id is None:
         raise ScopeNotAllowedError()
     return PersonDetail(person=view, grant_id=grant_id)
+
+
+def _require_compliance_role(principal: Principal) -> None:
+    if principal.role not in COMPLIANCE_ROLES:
+        raise PermissionDeniedError("无权查询合规数据")
+
+
+async def _authorize_person(
+    session: AsyncSession,
+    *,
+    person_id: str,
+    principal: Principal,
+    grant_checker: GrantChecker,
+) -> int | None:
+    """先确认人员存在并完成数据范围判定，再读取合规数据。
+
+    合规数据（人脸引用、同意凭证）必须先过范围检查，避免越权探测人员是否存在。
+    """
+    row = (await session.execute(_DETAIL_SQL, {"person_id": person_id})).first()
+    if row is None:
+        raise NotFoundError("人员不存在")
+    view = _view(row)
+
+    if principal.role in GLOBAL_ROLES or view.dept_id in principal.dept_ids:
+        return None
+
+    grant_id = await grant_checker(session, principal.user_id, frozenset({view.dept_id}))
+    if grant_id is None:
+        raise ScopeNotAllowedError()
+    return grant_id
+
+
+async def get_face_status(
+    session: AsyncSession,
+    *,
+    person_id: str,
+    principal: Principal,
+    grant_checker: GrantChecker,
+) -> tuple[FaceStatusView, int | None]:
+    """人脸引用状态（中心侧）；无记录时 status 为 None，前端展示「无记录」。
+
+    只返回引用状态与时间，`feature_ref` 明文与特征本体一律不出库。
+    契约定位为人员页状态列，按人员查询权限开放，不额外收紧到合规角色。
+    """
+    _require_read_role(principal)
+    grant_id = await _authorize_person(
+        session, person_id=person_id, principal=principal, grant_checker=grant_checker
+    )
+    row = (await session.execute(_FACE_SQL, {"person_id": person_id})).first()
+    if row is None:
+        return FaceStatusView(person_id, None, None, None, None, None), grant_id
+    return (
+        FaceStatusView(
+            person_id=row[0],
+            feature_version=row[1],
+            captured_at=row[2],
+            source_system=row[3],
+            status=row[4],
+            updated_at=row[5],
+        ),
+        grant_id,
+    )
+
+
+async def list_consents(
+    session: AsyncSession,
+    *,
+    person_id: str,
+    principal: Principal,
+    grant_checker: GrantChecker,
+    page: int = 1,
+    size: int = DEFAULT_PAGE_SIZE,
+) -> ConsentPage:
+    """同意凭证列表；只追加表，撤回以新增行表达，历史永久保留。"""
+    _require_compliance_role(principal)
+    _validate_paging(page, size)
+    grant_id = await _authorize_person(
+        session, person_id=person_id, principal=principal, grant_checker=grant_checker
+    )
+    params: dict[str, object] = {"person_id": person_id}
+    total = int((await session.scalar(_CONSENT_COUNT_SQL, params)) or 0)
+    rows = (
+        await session.execute(
+            _CONSENT_SQL,
+            {**params, "limit": size, "offset": (page - 1) * size},
+        )
+    ).all()
+    items = [
+        ConsentView(
+            consent_id=row[0],
+            purpose_code=row[1],
+            consent_at=row[2],
+            withdraw_at=row[3],
+            evidence_ref=row[4],
+        )
+        for row in rows
+    ]
+    return ConsentPage(total=total, page=page, size=size, items=items, grant_id=grant_id)

@@ -20,7 +20,9 @@ from app.modules.person.service import (
     MAX_PAGE_SIZE,
     GrantChecker,
     PersonView,
+    get_face_status,
     get_person_detail,
+    list_consents,
     search_persons,
 )
 from app.shared.principal import Principal
@@ -113,5 +115,63 @@ def build_router(*, grant_checker: GrantChecker) -> APIRouter:
             result.person.to_dict(mask_name=mask(result.person)),
             trace_id=_trace_id(request),
         )
+
+    @router.get("/persons/{person_id}/face")
+    async def person_face(
+        request: Request,
+        person_id: Annotated[str, Path(min_length=1, max_length=32)],
+        principal: Annotated[Principal, Depends(get_current_principal)],
+        audit: Annotated[AuditRecorder, Depends(require_audit("QUERY", purpose="TRACE"))],
+        session: Annotated[AsyncSession, Depends(get_session)],
+    ) -> dict[str, Any]:
+        condition = _condition(person_id=person_id, dataset="face_ref")
+        try:
+            view, grant_id = await get_face_status(
+                session,
+                person_id=person_id,
+                principal=principal,
+                grant_checker=grant_checker,
+            )
+        except AppError:
+            await audit.record(result_cnt=0, target_id=person_id, query_cond=condition)
+            raise
+        await audit.record(
+            result_cnt=1 if view.status is not None else 0,
+            target_id=person_id,
+            query_cond=condition,
+            grant_id=grant_id,
+        )
+        return ok(view.to_dict(), trace_id=_trace_id(request))
+
+    @router.get("/persons/{person_id}/consents")
+    async def person_consents(
+        request: Request,
+        person_id: Annotated[str, Path(min_length=1, max_length=32)],
+        principal: Annotated[Principal, Depends(get_current_principal)],
+        audit: Annotated[AuditRecorder, Depends(require_audit("QUERY", purpose="TRACE"))],
+        session: Annotated[AsyncSession, Depends(get_session)],
+        page: Annotated[int, Query(ge=1)] = 1,
+        size: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = DEFAULT_PAGE_SIZE,
+    ) -> dict[str, Any]:
+        condition = _condition(person_id=person_id, dataset="consent", page=page, size=size)
+        try:
+            result = await list_consents(
+                session,
+                person_id=person_id,
+                principal=principal,
+                grant_checker=grant_checker,
+                page=page,
+                size=size,
+            )
+        except AppError:
+            await audit.record(result_cnt=0, target_id=person_id, query_cond=condition)
+            raise
+        await audit.record(
+            result_cnt=len(result.items),
+            target_id=person_id,
+            query_cond=condition,
+            grant_id=result.grant_id,
+        )
+        return ok(result.to_dict(), trace_id=_trace_id(request))
 
     return router
