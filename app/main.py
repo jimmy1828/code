@@ -23,7 +23,7 @@ from app.core.response import fail
 from app.modules.access.router import build_router as build_access_router
 from app.modules.access.service import PersonBrief as AccessPersonBrief
 from app.modules.admin.router import router as admin_router
-from app.modules.admin.service import find_grant
+from app.modules.admin.service import GRANT_TYPE_EXPORT, find_grant, find_grant_allowance
 from app.modules.ops.queue import recover_stale_processing
 from app.modules.ops.router import router as ops_router
 from app.modules.ops.scanner import scan_staging_once
@@ -46,6 +46,18 @@ async def resolve_person(session: AsyncSession, person_id: str) -> AccessPersonB
 
 async def check_grant(session: AsyncSession, user_id: str, targets: frozenset[str]) -> int | None:
     return await find_grant(session, user_id=user_id, targets=targets)
+
+
+async def check_export_grant(
+    session: AsyncSession, user_id: str, targets: frozenset[str]
+) -> tuple[int, int | None] | None:
+    """导出授权：返回 (grant_id, max_rows)，未覆盖返回 None。"""
+    allowance = await find_grant_allowance(
+        session, user_id=user_id, targets=targets, grant_type=GRANT_TYPE_EXPORT
+    )
+    if allowance is None:
+        return None
+    return allowance.grant_id, allowance.max_rows
 
 
 async def app_error_handler(request: Request, exc: Exception) -> JSONResponse:
@@ -136,7 +148,9 @@ def create_app(session_store: SessionStore | None = None) -> FastAPI:
     app.include_router(
         build_access_router(resolve_person=resolve_person, grant_checker=check_grant)
     )
-    app.include_router(build_person_router(grant_checker=check_grant))
+    app.include_router(
+        build_person_router(grant_checker=check_grant, export_grant_checker=check_export_grant)
+    )
 
     @app.get("/healthz", tags=["ops"])
     async def healthz(request: Request) -> dict[str, Any]:

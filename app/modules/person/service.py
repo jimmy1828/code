@@ -4,6 +4,7 @@
 返回值一律不含 `cert_hash`，人脸特征只允许返回引用状态，不返回本体。
 """
 
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -14,9 +15,11 @@ from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import (
+    GrantRequiredError,
     InvalidParamError,
     NotFoundError,
     PermissionDeniedError,
+    ResultTooLargeError,
     ScopeNotAllowedError,
 )
 from app.shared.principal import Principal
@@ -25,6 +28,10 @@ MAX_PAGE_SIZE = 50
 DEFAULT_PAGE_SIZE = 20
 MIN_KEYWORD_LEN = 2
 MAX_KEYWORD_LEN = 64
+# 批量导出：单次最多 10000 行，且必须持有覆盖全部范围的导出授权单（grant_type=2）
+MAX_EXPORT_ROWS = 10000
+# 部门编码同时会进入下载文件名，限定安全字符集，避免响应头注入
+_DEPT_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S.%f"
 DATE_FORMAT = "%Y-%m-%d"
 
@@ -33,11 +40,17 @@ READ_ROLES = frozenset(GLOBAL_ROLES | {"dept_admin", "viewer"})
 # 同意凭证属合规数据，默认仅全局角色 + 部门管理员可见；viewer 不可见。
 # 人脸引用状态定位为人员页状态列，按人员查询权限（READ_ROLES）开放。
 COMPLIANCE_ROLES = frozenset(GLOBAL_ROLES | {"dept_admin"})
+# 批量导出属高敏感操作：仅全局角色与部门管理员可发起，且必须另持导出授权单。
+EXPORT_ROLES = COMPLIANCE_ROLES
 
 FACE_STATUS_LABELS = {1: "有效", 2: "已撤回", 3: "已失效"}
 PURPOSE_LABELS = {"ACCESS": "门禁通行", "ATTEND": "考勤", "TRACE": "安全追溯"}
 
 GrantChecker = Callable[[AsyncSession, str, frozenset[str]], Awaitable[int | None]]
+# 导出授权返回 `(grant_id, max_rows)`；max_rows 为该授权单允许的条数上限。
+ExportGrantChecker = Callable[
+    [AsyncSession, str, frozenset[str]], Awaitable[tuple[int, int | None] | None]
+]
 
 # 关键词命中：person_id / 学号 / 工号 / 姓名模糊 / 别名（卡号等）精确匹配。
 # `ESCAPE '!'` 防止用户输入的 % 和 _ 被当成通配符。
@@ -71,6 +84,15 @@ _DISTINCT_DEPT_SQL = text(
 )
 _DETAIL_SQL = text(
     "SELECT " + _COLUMNS + " FROM persons WHERE person_id = :person_id"  # noqa: S608
+)
+# 导出按单一部门取数，多取 1 行用于判断是否越过条数上限
+_EXPORT_SQL = text(
+    "SELECT " + _COLUMNS + " FROM persons WHERE dept_id = :dept_id "  # noqa: S608
+    "ORDER BY person_id LIMIT :limit"
+)
+_EXPORT_KEYWORD_SQL = text(
+    "SELECT " + _COLUMNS + " FROM persons WHERE dept_id = :dept_id "  # noqa: S608
+    "AND (" + _MATCH + ") ORDER BY person_id LIMIT :limit"
 )
 # 人脸引用：只取状态与时间，`feature_ref` 属敏感引用，任何接口都不返回明文
 _FACE_SQL = text(
@@ -145,6 +167,13 @@ class PersonPage:
 class PersonDetail:
     person: PersonView
     grant_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PersonExport:
+    dept_id: str
+    items: list[PersonView]
+    grant_id: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -463,3 +492,43 @@ async def list_consents(
         for row in rows
     ]
     return ConsentPage(total=total, page=page, size=size, items=items, grant_id=grant_id)
+
+
+async def export_persons(
+    session: AsyncSession,
+    *,
+    dept_id: str,
+    keyword: str | None,
+    principal: Principal,
+    export_grant_checker: ExportGrantChecker,
+) -> PersonExport:
+    """按部门批量导出人员（单部门、单次 ≤ MAX_EXPORT_ROWS）。
+
+    批量导出一律要求覆盖该部门的导出授权单（grant_type=2），全局角色也不例外：
+    这是红线 8 的强制约束，不做「本部门免授权」的放行。授权单若声明了 `max_rows`，
+    实际导出条数不得超过该额度。姓名脱敏口径由路由层按角色决定。
+    """
+    if principal.role not in EXPORT_ROLES:
+        raise PermissionDeniedError("无权导出人员数据")
+    dept = dept_id.strip()
+    if not _DEPT_PATTERN.match(dept):
+        raise InvalidParamError("部门编码不合法")
+    params: dict[str, object] = {"dept_id": dept}
+    sql = _EXPORT_SQL
+    if keyword is not None:
+        value = _validate_keyword(keyword)
+        params.update({"kw": value, "pattern": f"%{_escape_like(value)}%"})
+        sql = _EXPORT_KEYWORD_SQL
+
+    allowance = await export_grant_checker(session, principal.user_id, frozenset({dept}))
+    if allowance is None:
+        raise GrantRequiredError("批量导出需持有覆盖该部门的导出授权单")
+    grant_id, quota = allowance
+
+    limit = MAX_EXPORT_ROWS
+    if quota is not None:
+        limit = min(limit, quota)
+    rows = (await session.execute(sql, {**params, "limit": limit + 1})).all()
+    if len(rows) > limit:
+        raise ResultTooLargeError(f"导出条数超过上限 {limit}，请缩小范围或申请更高额度")
+    return PersonExport(dept_id=dept, items=[_view(row) for row in rows], grant_id=grant_id)

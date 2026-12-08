@@ -3,10 +3,13 @@
 数据范围与授权单判定全部在 service 层；本层只做参数解析与审计编排。
 """
 
+import csv
+import io
 from collections.abc import Callable
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Path, Query, Request
+from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.deps import AuditRecorder, require_audit
@@ -18,14 +21,30 @@ from app.modules.person.service import (
     DEFAULT_PAGE_SIZE,
     GLOBAL_ROLES,
     MAX_PAGE_SIZE,
+    ExportGrantChecker,
     GrantChecker,
     PersonView,
+    export_persons,
     get_face_status,
     get_person_detail,
     list_consents,
     search_persons,
 )
 from app.shared.principal import Principal
+from app.shared.time import now_local
+
+EXPORT_COLUMNS = (
+    "person_id",
+    "student_no",
+    "staff_no",
+    "name",
+    "dept_id",
+    "dept_name",
+    "person_type",
+    "status",
+    "source_system",
+    "updated_at",
+)
 
 
 def _trace_id(request: Request) -> str | None:
@@ -48,7 +67,28 @@ def _name_masker(principal: Principal) -> Callable[[PersonView], bool]:
     return lambda _view: True
 
 
-def build_router(*, grant_checker: GrantChecker) -> APIRouter:
+def _csv_safe(value: object) -> str:
+    """防止表格公式注入：以 = + - @ 或控制字符开头的值加单引号前缀。"""
+    text = "" if value is None else str(value)
+    if text.startswith(("=", "+", "-", "@", "\t", "\r")):
+        return "'" + text
+    return text
+
+
+def _build_csv(items: list[PersonView], mask: Callable[[PersonView], bool]) -> bytes:
+    buffer = io.StringIO(newline="")
+    writer = csv.writer(buffer)
+    writer.writerow(EXPORT_COLUMNS)
+    for item in items:
+        row = item.to_dict(mask_name=mask(item))
+        writer.writerow([_csv_safe(row[column]) for column in EXPORT_COLUMNS])
+    # 带 BOM 便于 Excel 直接打开中文；文件不落盘，仅随响应流式返回
+    return ("\ufeff" + buffer.getvalue()).encode("utf-8")
+
+
+def build_router(
+    *, grant_checker: GrantChecker, export_grant_checker: ExportGrantChecker
+) -> APIRouter:
     router = APIRouter(prefix="/api/v1/person", tags=["person"])
 
     @router.get("/persons")
@@ -83,6 +123,45 @@ def build_router(*, grant_checker: GrantChecker) -> APIRouter:
         return ok(
             result.to_dict(mask_name=_name_masker(principal)),
             trace_id=_trace_id(request),
+        )
+
+    @router.get("/persons/export")
+    async def export_person_csv(
+        request: Request,
+        principal: Annotated[Principal, Depends(get_current_principal)],
+        audit: Annotated[AuditRecorder, Depends(require_audit("EXPORT", purpose="TRACE"))],
+        session: Annotated[AsyncSession, Depends(get_session)],
+        dept_id: Annotated[str, Query(min_length=1, max_length=32, description="导出部门编码")],
+        keyword: Annotated[str | None, Query(description="可选关键词，至少 2 个字符")] = None,
+    ) -> StreamingResponse:
+        condition = _condition(dept_id=dept_id.strip(), keyword=(keyword or "").strip())
+        try:
+            result = await export_persons(
+                session,
+                dept_id=dept_id,
+                keyword=keyword,
+                principal=principal,
+                export_grant_checker=export_grant_checker,
+            )
+        except AppError:
+            await audit.record(result_cnt=0, query_cond=condition)
+            raise
+        payload = _build_csv(result.items, _name_masker(principal))
+        # 先成功写审计再吐数据：审计失败直接 503，文件不会生成
+        await audit.record(
+            result_cnt=len(result.items),
+            query_cond=condition,
+            grant_id=result.grant_id,
+        )
+        filename = f"persons_{result.dept_id}_{now_local():%Y%m%d%H%M%S}.csv"
+        return StreamingResponse(
+            iter([payload]),
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
         )
 
     @router.get("/persons/{person_id}")

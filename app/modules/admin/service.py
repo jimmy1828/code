@@ -101,14 +101,22 @@ def _tokens(scope_dept: str | None) -> frozenset[str]:
     return frozenset(token.strip() for token in scope_dept.split(",") if token.strip())
 
 
-async def find_grant(
+@dataclass(frozen=True, slots=True)
+class GrantAllowance:
+    """命中的授权单及其条数额度；`max_rows` 为空表示未限制。"""
+
+    grant_id: int
+    max_rows: int | None
+
+
+async def find_grant_allowance(
     session: AsyncSession,
     *,
     user_id: str,
     targets: frozenset[str],
     grant_type: int = GRANT_TYPE_CROSS_DEPT,
-) -> int | None:
-    """返回覆盖全部目标范围的授权单 ID；未覆盖或未配置范围一律视为不覆盖。"""
+) -> GrantAllowance | None:
+    """返回覆盖全部目标范围的授权单；未覆盖或未配置范围一律视为不覆盖。"""
     if not targets:
         return None
     rows = (
@@ -122,10 +130,24 @@ async def find_grant(
             },
         )
     ).all()
-    for grant_id, scope_dept, _max_rows in rows:
+    for grant_id, scope_dept, max_rows in rows:
         if targets <= _tokens(scope_dept):
-            return int(grant_id)
+            return GrantAllowance(int(grant_id), max_rows)
     return None
+
+
+async def find_grant(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    targets: frozenset[str],
+    grant_type: int = GRANT_TYPE_CROSS_DEPT,
+) -> int | None:
+    """返回覆盖全部目标范围的授权单 ID；未覆盖或未配置范围一律视为不覆盖。"""
+    allowance = await find_grant_allowance(
+        session, user_id=user_id, targets=targets, grant_type=grant_type
+    )
+    return allowance.grant_id if allowance is not None else None
 
 
 @dataclass(frozen=True, slots=True)
