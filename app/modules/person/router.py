@@ -32,6 +32,7 @@ from app.modules.person.service import (
     import_persons,
     list_consents,
     preview_person_cleaning,
+    reconcile_persons,
     search_persons,
     transform_persons,
     validate_persons,
@@ -257,6 +258,30 @@ def build_router(
             await audit.record(result_cnt=0, query_cond=condition)
             raise
         await audit.record(result_cnt=report.transformed, query_cond=condition)
+        return ok(report.to_dict(), trace_id=_trace_id(request))
+
+    @router.post("/persons/reconcile")
+    async def reconcile_person_csv(
+        request: Request,
+        principal: Annotated[Principal, Depends(get_current_principal)],
+        audit: Annotated[AuditRecorder, Depends(require_audit("QUERY", purpose="TRACE"))],
+        session: Annotated[AsyncSession, Depends(get_session)],
+        file: Annotated[UploadFile, File(description="当日全量人员快照 CSV，UTF-8")],
+        source_system: Annotated[
+            str, Query(min_length=1, max_length=32, description="来源系统编码，缺省 dc_person")
+        ] = "dc_person",
+    ) -> dict[str, Any]:
+        # 对账只比对条数：先成功写审计再返回，响应不含任何人员字段
+        condition = _condition(dataset="persons", op="reconcile", source=source_system)
+        content = await file.read(MAX_IMPORT_BYTES + 1)
+        try:
+            report = await reconcile_persons(
+                session, content, principal=principal, source_system=source_system
+            )
+        except AppError:
+            await audit.record(result_cnt=0, query_cond=condition)
+            raise
+        await audit.record(result_cnt=report.result.db_rows, query_cond=condition)
         return ok(report.to_dict(), trace_id=_trace_id(request))
 
     @router.get("/persons/{person_id}")

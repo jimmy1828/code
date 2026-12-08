@@ -27,6 +27,11 @@ from app.core.errors import (
 )
 from app.modules.person.clean import CleaningPlan, plan_cleaning
 from app.modules.person.import_csv import PersonImportRow, parse_persons_csv
+from app.modules.person.reconcile import (
+    ReconcileResult,
+    count_person_rows,
+    reconcile_counts,
+)
 from app.modules.person.transform import transform_persons_csv
 from app.modules.person.validate import PersonRecord, validate_rows
 from app.shared.principal import Principal
@@ -154,6 +159,8 @@ _CLEANING_DEPT_SQL = text(
     "person_type, status, source_system, created_at, updated_at "
     "FROM persons WHERE dept_id = :dept_id ORDER BY person_id LIMIT :limit"
 )
+# 全量对账：只取该来源系统的条数，不读取任何人员字段
+_RECONCILE_COUNT_SQL = text("SELECT COUNT(*) FROM persons WHERE source_system = :source_system")
 # 批量更新必须走参数化 executemany；updated_at 保留源系统口径，清洗不改写
 _UPDATE_CLEANED_SQL = text(
     "UPDATE persons SET student_no = :student_no, staff_no = :staff_no, "
@@ -395,6 +402,21 @@ class TransformReport:
             "issue_count": self.issue_count,
             "issues_truncated": self.issues_truncated,
             "issues": [issue.to_dict() for issue in self.issues],
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ReconcileReport:
+    """全量对账报告：只含条数与差异率，不回显任何人员字段。"""
+
+    source_system: str
+    result: ReconcileResult
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "dataset": "persons",
+            "source_system": self.source_system,
+            **self.result.to_dict(),
         }
 
 
@@ -970,6 +992,27 @@ async def transform_persons(
             TransformIssueView(issue.line, issue.field, issue.reason)
             for issue in plan.issues[:MAX_TRANSFORM_REPORT_ITEMS]
         ],
+    )
+
+
+async def reconcile_persons(
+    session: AsyncSession,
+    content: bytes,
+    *,
+    principal: Principal,
+    source_system: str = "dc_person",
+) -> ReconcileReport:
+    """人员全量对账：申报条数 ↔ 库内条数，只返回计数与差异率，不读取人员字段。"""
+    if principal.role not in READ_ROLES:
+        raise PermissionDeniedError("无权对账人员数据")
+    source = source_system.strip()
+    if not _SOURCE_SYSTEM_PATTERN.match(source):
+        raise InvalidParamError("来源系统编码不合法")
+    declared_rows = count_person_rows(content)
+    db_rows = await session.scalar(_RECONCILE_COUNT_SQL, {"source_system": source})
+    return ReconcileReport(
+        source_system=source,
+        result=reconcile_counts(declared_rows, int(db_rows or 0)),
     )
 
 
