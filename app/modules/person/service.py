@@ -27,6 +27,7 @@ from app.core.errors import (
 )
 from app.modules.person.clean import CleaningPlan, plan_cleaning
 from app.modules.person.import_csv import PersonImportRow, parse_persons_csv
+from app.modules.person.transform import transform_persons_csv
 from app.modules.person.validate import PersonRecord, validate_rows
 from app.shared.principal import Principal
 
@@ -42,8 +43,12 @@ MAX_VALIDATION_ROWS = 50000
 MAX_CLEANING_ROWS = 50000
 # 预览/执行报告最多回显的问题与变更条数，避免响应体被大表撑爆
 MAX_CLEANING_REPORT_ITEMS = 200
+# 转换预览同样限制问题条数
+MAX_TRANSFORM_REPORT_ITEMS = 200
 # 部门编码同时会进入下载文件名，限定安全字符集，避免响应头注入
 _DEPT_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+# 来源系统编码格式与契约 §2.4 保持一致
+_SOURCE_SYSTEM_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,32}$")
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S.%f"
 DATE_FORMAT = "%Y-%m-%d"
 
@@ -357,6 +362,39 @@ class CleaningReport:
             "issues": [issue.to_dict() for issue in self.issues],
             "changes_truncated": self.changes_truncated,
             "changes": [change.to_dict() for change in self.changes],
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class TransformIssueView:
+    line: int
+    field: str
+    reason: str
+
+    def to_dict(self) -> dict[str, object]:
+        return {"line": self.line, "field": self.field, "reason": self.reason}
+
+
+@dataclass(frozen=True, slots=True)
+class TransformReport:
+    """转换预览：只含行号、列名与计数，不回显姓名、证件哈希等字段值。"""
+
+    total_rows: int
+    transformed: int
+    skipped: int
+    issue_count: int
+    issues_truncated: bool
+    issues: list[TransformIssueView]
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "dataset": "persons",
+            "total_rows": self.total_rows,
+            "transformed": self.transformed,
+            "skipped": self.skipped,
+            "issue_count": self.issue_count,
+            "issues_truncated": self.issues_truncated,
+            "issues": [issue.to_dict() for issue in self.issues],
         }
 
 
@@ -906,6 +944,33 @@ async def apply_person_cleaning(
         raise
     await audit.record(result_cnt=len(params), query_cond=condition, outcome="SUCCESS")
     return _cleaning_report(plan, scanned=len(rows), applied=True, updated=len(params))
+
+
+async def transform_persons(
+    content: bytes, *, principal: Principal, source_system: str = "dc_person"
+) -> TransformReport:
+    """源系统人员数据转换预览：只读，返回契约化行数与问题清单，不落库。
+
+    转换结果仅用于评估源数据能否进入 persons 契约，不返回任何字段原值；
+    确认无误后由数据提供方按契约 CSV 走导入流程。
+    """
+    if principal.role not in IMPORT_ROLES:
+        raise PermissionDeniedError("无权转换人员数据")
+    source = source_system.strip()
+    if not _SOURCE_SYSTEM_PATTERN.match(source):
+        raise InvalidParamError("来源系统编码不合法")
+    plan = transform_persons_csv(content, default_source_system=source)
+    return TransformReport(
+        total_rows=plan.total_rows,
+        transformed=len(plan.rows),
+        skipped=plan.total_rows - len(plan.rows),
+        issue_count=len(plan.issues),
+        issues_truncated=len(plan.issues) > MAX_TRANSFORM_REPORT_ITEMS,
+        issues=[
+            TransformIssueView(issue.line, issue.field, issue.reason)
+            for issue in plan.issues[:MAX_TRANSFORM_REPORT_ITEMS]
+        ],
+    )
 
 
 def _import_params(row: PersonImportRow) -> dict[str, object]:

@@ -33,6 +33,7 @@ from app.modules.person.service import (
     list_consents,
     preview_person_cleaning,
     search_persons,
+    transform_persons,
     validate_persons,
 )
 from app.shared.principal import Principal
@@ -233,6 +234,29 @@ def build_router(
         report = await apply_person_cleaning(
             session, principal=principal, audit=audit, dept_id=dept_id
         )
+        return ok(report.to_dict(), trace_id=_trace_id(request))
+
+    @router.post("/persons/transform")
+    async def transform_person_csv(
+        request: Request,
+        principal: Annotated[Principal, Depends(get_current_principal)],
+        audit: Annotated[AuditRecorder, Depends(require_audit("QUERY", purpose="TRACE"))],
+        file: Annotated[UploadFile, File(description="源系统人员导出 CSV，UTF-8")],
+        source_system: Annotated[
+            str, Query(min_length=1, max_length=32, description="源系统编码，缺省 dc_person")
+        ] = "dc_person",
+    ) -> dict[str, Any]:
+        # 转换预览只读：先成功写审计再返回，不回显任何字段原值
+        condition = _condition(dataset="persons", op="transform", source=source_system)
+        content = await file.read(MAX_IMPORT_BYTES + 1)
+        try:
+            report = await transform_persons(
+                content, principal=principal, source_system=source_system
+            )
+        except AppError:
+            await audit.record(result_cnt=0, query_cond=condition)
+            raise
+        await audit.record(result_cnt=report.transformed, query_cond=condition)
         return ok(report.to_dict(), trace_id=_trace_id(request))
 
     @router.get("/persons/{person_id}")
