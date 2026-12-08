@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import (
+    AppError,
     GrantRequiredError,
     ImportRejectedError,
     InvalidParamError,
@@ -24,6 +25,7 @@ from app.core.errors import (
     ResultTooLargeError,
     ScopeNotAllowedError,
 )
+from app.modules.person.clean import CleaningPlan, plan_cleaning
 from app.modules.person.import_csv import PersonImportRow, parse_persons_csv
 from app.modules.person.validate import PersonRecord, validate_rows
 from app.shared.principal import Principal
@@ -36,6 +38,10 @@ MAX_KEYWORD_LEN = 64
 MAX_EXPORT_ROWS = 10000
 # 数据质量巡检：单次最多扫描 5 万行（与导入单批上限一致），避免全表扫描拖垮主库
 MAX_VALIDATION_ROWS = 50000
+# 数据清洗同样限制单次扫描行数，执行前先预览；超出请按部门分批
+MAX_CLEANING_ROWS = 50000
+# 预览/执行报告最多回显的问题与变更条数，避免响应体被大表撑爆
+MAX_CLEANING_REPORT_ITEMS = 200
 # 部门编码同时会进入下载文件名，限定安全字符集，避免响应头注入
 _DEPT_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S.%f"
@@ -50,6 +56,14 @@ COMPLIANCE_ROLES = frozenset(GLOBAL_ROLES | {"dept_admin"})
 EXPORT_ROLES = COMPLIANCE_ROLES
 # 人员主数据导入是写操作：仅系统管理员与安全管理员可执行，全程留痕。
 IMPORT_ROLES = frozenset({"sys_admin", "security_admin"})
+# 数据清洗会改写主数据，权限与导入一致；不支持按部门降权
+CLEANING_ROLES = IMPORT_ROLES
+
+CLEANING_ACTION_LABELS = {
+    "trim": "去除首尾空白",
+    "nullify": "空值转 NULL",
+    "lower": "转为小写",
+}
 
 FACE_STATUS_LABELS = {1: "有效", 2: "已撤回", 3: "已失效"}
 PURPOSE_LABELS = {"ACCESS": "门禁通行", "ATTEND": "考勤", "TRACE": "安全追溯"}
@@ -124,6 +138,24 @@ _VALIDATION_SCOPED_SQL = text(
     "person_type, status, source_system, created_at, updated_at "
     "FROM persons WHERE dept_id IN :depts ORDER BY person_id LIMIT :limit"
 ).bindparams(bindparam("depts", expanding=True))
+# 数据清洗：读取全列后在 service 层判定；只更新可确定性修复的列
+_CLEANING_SQL = text(
+    "SELECT person_id, student_no, staff_no, cert_hash, name, dept_id, dept_name, "
+    "person_type, status, source_system, created_at, updated_at "
+    "FROM persons ORDER BY person_id LIMIT :limit"
+)
+_CLEANING_DEPT_SQL = text(
+    "SELECT person_id, student_no, staff_no, cert_hash, name, dept_id, dept_name, "
+    "person_type, status, source_system, created_at, updated_at "
+    "FROM persons WHERE dept_id = :dept_id ORDER BY person_id LIMIT :limit"
+)
+# 批量更新必须走参数化 executemany；updated_at 保留源系统口径，清洗不改写
+_UPDATE_CLEANED_SQL = text(
+    "UPDATE persons SET student_no = :student_no, staff_no = :staff_no, "
+    "cert_hash = :cert_hash, name = :name, dept_id = :dept_id, "
+    "dept_name = :dept_name, source_system = :source_system "
+    "WHERE person_id = :person_id"
+)
 
 
 class ImportAuditWriter(Protocol):
@@ -267,6 +299,64 @@ class ValidationReport:
             "page": self.page,
             "size": self.size,
             "issues": [issue.to_dict() for issue in self.issues],
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class CleaningChangeView:
+    person_id: str
+    field: str
+    action: str
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "person_id": self.person_id,
+            "field": self.field,
+            "action": self.action,
+            "action_label": CLEANING_ACTION_LABELS.get(self.action, self.action),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class CleaningIssueView:
+    person_id: str
+    field: str
+    reason: str
+
+    def to_dict(self) -> dict[str, object]:
+        return {"person_id": self.person_id, "field": self.field, "reason": self.reason}
+
+
+@dataclass(frozen=True, slots=True)
+class CleaningReport:
+    """清洗报告：只含人员标识、列名与计数，不含任何字段原值。"""
+
+    scanned: int
+    applied: bool
+    cleanable_persons: int
+    cleanable_fields: int
+    updated_persons: int
+    skipped_persons: int
+    issue_count: int
+    issues: list[CleaningIssueView]
+    issues_truncated: bool
+    changes: list[CleaningChangeView]
+    changes_truncated: bool
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "dataset": "persons",
+            "applied": self.applied,
+            "scanned": self.scanned,
+            "cleanable_persons": self.cleanable_persons,
+            "cleanable_fields": self.cleanable_fields,
+            "updated_persons": self.updated_persons,
+            "skipped_persons": self.skipped_persons,
+            "issue_count": self.issue_count,
+            "issues_truncated": self.issues_truncated,
+            "issues": [issue.to_dict() for issue in self.issues],
+            "changes_truncated": self.changes_truncated,
+            "changes": [change.to_dict() for change in self.changes],
         }
 
 
@@ -696,6 +786,126 @@ async def validate_persons(
         size=size,
         issues=page_issues,
     )
+
+
+def _require_cleaning_role(principal: Principal) -> None:
+    if principal.role not in CLEANING_ROLES:
+        raise PermissionDeniedError("无权清洗人员数据")
+
+
+def _clean_dept(dept_id: str | None) -> str | None:
+    if dept_id is None:
+        return None
+    dept = dept_id.strip()
+    if not _DEPT_PATTERN.match(dept):
+        raise InvalidParamError("部门编码不合法")
+    return dept
+
+
+async def _load_cleaning_rows(session: AsyncSession, *, dept_id: str | None) -> list[PersonRecord]:
+    params: dict[str, object] = {"limit": MAX_CLEANING_ROWS + 1}
+    sql = _CLEANING_SQL
+    if dept_id is not None:
+        sql = _CLEANING_DEPT_SQL
+        params["dept_id"] = dept_id
+    rows = (await session.execute(sql, params)).all()
+    if len(rows) > MAX_CLEANING_ROWS:
+        raise ResultTooLargeError(f"待清洗数据超过 {MAX_CLEANING_ROWS} 行，请按部门分批清洗")
+    return [
+        PersonRecord(
+            person_id=row[0],
+            student_no=row[1],
+            staff_no=row[2],
+            cert_hash=row[3],
+            name=row[4],
+            dept_id=row[5],
+            dept_name=row[6],
+            person_type=row[7],
+            status=row[8],
+            source_system=row[9],
+            created_at=row[10],
+            updated_at=row[11],
+        )
+        for row in rows
+    ]
+
+
+def _cleaning_report(
+    plan: CleaningPlan, *, scanned: int, applied: bool, updated: int
+) -> CleaningReport:
+    issues = plan.issues
+    changes = plan.changes
+    return CleaningReport(
+        scanned=scanned,
+        applied=applied,
+        cleanable_persons=len(plan.cleaned),
+        cleanable_fields=len(changes),
+        updated_persons=updated,
+        skipped_persons=len({issue.person_id for issue in issues}),
+        issue_count=len(issues),
+        issues=[
+            CleaningIssueView(issue.person_id, issue.field, issue.reason)
+            for issue in issues[:MAX_CLEANING_REPORT_ITEMS]
+        ],
+        issues_truncated=len(issues) > MAX_CLEANING_REPORT_ITEMS,
+        changes=[
+            CleaningChangeView(change.person_id, change.field, change.action)
+            for change in changes[:MAX_CLEANING_REPORT_ITEMS]
+        ],
+        changes_truncated=len(changes) > MAX_CLEANING_REPORT_ITEMS,
+    )
+
+
+async def preview_person_cleaning(
+    session: AsyncSession, *, principal: Principal, dept_id: str | None = None
+) -> CleaningReport:
+    """清洗预览：只读，返回可自动修复的变更与不可修复的问题计数。"""
+    _require_cleaning_role(principal)
+    dept = _clean_dept(dept_id)
+    rows = await _load_cleaning_rows(session, dept_id=dept)
+    plan = plan_cleaning(rows)
+    return _cleaning_report(plan, scanned=len(rows), applied=False, updated=0)
+
+
+async def apply_person_cleaning(
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    audit: ImportAuditWriter,
+    dept_id: str | None = None,
+) -> CleaningReport:
+    """执行清洗：整批事务、参数化 executemany，提交前记 ATTEMPT、提交后补 SUCCESS。
+
+    有问题的行整行跳过，不阻断其余行；更新只覆盖可确定性修复的列。
+    """
+    _require_cleaning_role(principal)
+    dept = _clean_dept(dept_id)
+    condition = "dataset=persons;op=cleaning" + (f";dept={dept}" if dept else "")
+    try:
+        rows = await _load_cleaning_rows(session, dept_id=dept)
+    except AppError:
+        await audit.record(result_cnt=0, query_cond=condition, outcome="REJECTED")
+        raise
+
+    plan = plan_cleaning(rows)
+    if not plan.cleaned:
+        await audit.record(result_cnt=0, query_cond=condition, outcome="SUCCESS")
+        return _cleaning_report(plan, scanned=len(rows), applied=True, updated=0)
+
+    params = [{"person_id": person.person_id, **person.values} for person in plan.cleaned]
+    try:
+        await session.execute(_UPDATE_CLEANED_SQL, params)
+        await audit.record(result_cnt=len(params), query_cond=condition, outcome="ATTEMPT")
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        await audit.record(result_cnt=0, query_cond=condition, outcome="REJECTED")
+        raise InvalidParamError("清洗后产生唯一键冲突，整批已回滚") from exc
+    except Exception:
+        await session.rollback()
+        raise
+    await audit.record(result_cnt=len(params), query_cond=condition, outcome="SUCCESS")
+    return _cleaning_report(plan, scanned=len(rows), applied=True, updated=len(params))
 
 
 def _import_params(row: PersonImportRow) -> dict[str, object]:

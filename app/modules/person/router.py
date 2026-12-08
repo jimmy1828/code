@@ -25,11 +25,13 @@ from app.modules.person.service import (
     ExportGrantChecker,
     GrantChecker,
     PersonView,
+    apply_person_cleaning,
     export_persons,
     get_face_status,
     get_person_detail,
     import_persons,
     list_consents,
+    preview_person_cleaning,
     search_persons,
     validate_persons,
 )
@@ -196,6 +198,41 @@ def build_router(
             await audit.record(result_cnt=0, query_cond=condition)
             raise
         await audit.record(result_cnt=report.issue_count, query_cond=condition)
+        return ok(report.to_dict(), trace_id=_trace_id(request))
+
+    @router.get("/persons/cleaning")
+    async def person_cleaning_preview(
+        request: Request,
+        principal: Annotated[Principal, Depends(get_current_principal)],
+        audit: Annotated[AuditRecorder, Depends(require_audit("QUERY", purpose="TRACE"))],
+        session: Annotated[AsyncSession, Depends(get_session)],
+        dept_id: Annotated[
+            str | None, Query(min_length=1, max_length=32, description="可选，按部门清洗")
+        ] = None,
+    ) -> dict[str, Any]:
+        condition = _condition(dataset="persons", op="cleaning_preview", dept=dept_id or "ALL")
+        try:
+            report = await preview_person_cleaning(session, principal=principal, dept_id=dept_id)
+        except AppError:
+            await audit.record(result_cnt=0, query_cond=condition)
+            raise
+        await audit.record(result_cnt=report.scanned, query_cond=condition)
+        return ok(report.to_dict(), trace_id=_trace_id(request))
+
+    @router.post("/persons/cleaning")
+    async def person_cleaning_apply(
+        request: Request,
+        principal: Annotated[Principal, Depends(get_current_principal)],
+        audit: Annotated[AuditRecorder, Depends(require_audit("IMPORT"))],
+        session: Annotated[AsyncSession, Depends(get_session)],
+        dept_id: Annotated[
+            str | None, Query(min_length=1, max_length=32, description="可选，按部门清洗")
+        ] = None,
+    ) -> dict[str, Any]:
+        # 事务与审计闭环在 service 层完成（ATTEMPT / SUCCESS / REJECTED）
+        report = await apply_person_cleaning(
+            session, principal=principal, audit=audit, dept_id=dept_id
+        )
         return ok(report.to_dict(), trace_id=_trace_id(request))
 
     @router.get("/persons/{person_id}")
