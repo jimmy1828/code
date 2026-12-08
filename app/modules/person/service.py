@@ -25,6 +25,7 @@ from app.core.errors import (
     ScopeNotAllowedError,
 )
 from app.modules.person.import_csv import PersonImportRow, parse_persons_csv
+from app.modules.person.validate import PersonRecord, validate_rows
 from app.shared.principal import Principal
 
 MAX_PAGE_SIZE = 50
@@ -33,6 +34,8 @@ MIN_KEYWORD_LEN = 2
 MAX_KEYWORD_LEN = 64
 # 批量导出：单次最多 10000 行，且必须持有覆盖全部范围的导出授权单（grant_type=2）
 MAX_EXPORT_ROWS = 10000
+# 数据质量巡检：单次最多扫描 5 万行（与导入单批上限一致），避免全表扫描拖垮主库
+MAX_VALIDATION_ROWS = 50000
 # 部门编码同时会进入下载文件名，限定安全字符集，避免响应头注入
 _DEPT_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S.%f"
@@ -110,6 +113,17 @@ _UPSERT_PERSON_SQL = text(
     "person_type=new.person_type, status=new.status, source_system=new.source_system, "
     "updated_at=new.updated_at"
 )
+# 数据质量巡检：全列取出后在 service 层逐行判定，SQL 只负责范围裁剪
+_VALIDATION_SQL = text(
+    "SELECT person_id, student_no, staff_no, cert_hash, name, dept_id, dept_name, "
+    "person_type, status, source_system, created_at, updated_at "
+    "FROM persons ORDER BY person_id LIMIT :limit"
+)
+_VALIDATION_SCOPED_SQL = text(
+    "SELECT person_id, student_no, staff_no, cert_hash, name, dept_id, dept_name, "
+    "person_type, status, source_system, created_at, updated_at "
+    "FROM persons WHERE dept_id IN :depts ORDER BY person_id LIMIT :limit"
+).bindparams(bindparam("depts", expanding=True))
 
 
 class ImportAuditWriter(Protocol):
@@ -215,6 +229,45 @@ class ImportResult:
 
     def to_dict(self) -> dict[str, object]:
         return {"dataset": "persons", "total": self.total, "written": self.written}
+
+
+@dataclass(frozen=True, slots=True)
+class ValidationIssueView:
+    person_id: str
+    field: str
+    reason: str
+    severity: str
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "person_id": self.person_id,
+            "field": self.field,
+            "reason": self.reason,
+            "severity": self.severity,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ValidationReport:
+    """数据质量巡检结果：只含计数与问题清单，不含证件哈希、姓名等敏感值。"""
+
+    scanned: int
+    invalid_persons: int
+    issue_count: int
+    page: int
+    size: int
+    issues: list[ValidationIssueView]
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "dataset": "persons",
+            "scanned": self.scanned,
+            "invalid_persons": self.invalid_persons,
+            "issue_count": self.issue_count,
+            "page": self.page,
+            "size": self.size,
+            "issues": [issue.to_dict() for issue in self.issues],
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -573,6 +626,76 @@ async def export_persons(
     if len(rows) > limit:
         raise ResultTooLargeError(f"导出条数超过上限 {limit}，请缩小范围或申请更高额度")
     return PersonExport(dept_id=dept, items=[_view(row) for row in rows], grant_id=grant_id)
+
+
+async def validate_persons(
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    page: int = 1,
+    size: int = DEFAULT_PAGE_SIZE,
+) -> ValidationReport:
+    """人员主数据质量巡检（只读）：按数据范围扫描，返回问题清单与计数。
+
+    单次最多扫描 `MAX_VALIDATION_ROWS` 行，超出即拒绝并提示缩小范围；
+    问题清单在 service 层分页，避免一次返回过多行。
+    """
+    _require_read_role(principal)
+    _validate_paging(page, size)
+
+    params: dict[str, object] = {}
+    depts: frozenset[str] | None = None
+    if principal.role not in GLOBAL_ROLES:
+        # 非全局角色只能巡检本部门，不做跨部门授权放行：巡检是管理动作，不因授权单扩大
+        depts = frozenset(principal.dept_ids)
+        if not depts:
+            return ValidationReport(0, 0, 0, page, size, [])
+
+    sql = _VALIDATION_SQL
+    if depts is not None:
+        sql = _VALIDATION_SCOPED_SQL
+        params["depts"] = sorted(depts)
+    rows = (await session.execute(sql, {**params, "limit": MAX_VALIDATION_ROWS + 1})).all()
+    if len(rows) > MAX_VALIDATION_ROWS:
+        raise ResultTooLargeError(f"待巡检数据超过 {MAX_VALIDATION_ROWS} 行，请按部门分批巡检")
+
+    records = [
+        PersonRecord(
+            person_id=row[0],
+            student_no=row[1],
+            staff_no=row[2],
+            cert_hash=row[3],
+            name=row[4],
+            dept_id=row[5],
+            dept_name=row[6],
+            person_type=row[7],
+            status=row[8],
+            source_system=row[9],
+            created_at=row[10],
+            updated_at=row[11],
+        )
+        for row in rows
+    ]
+    issues = validate_rows(records)
+    invalid_persons = len({issue.person_id for issue in issues})
+    offset = (page - 1) * size
+    page_issues = [
+        ValidationIssueView(
+            person_id=issue.person_id,
+            field=issue.field,
+            reason=issue.reason,
+            severity=issue.severity,
+        )
+        for issue in issues[offset : offset + size]
+    ]
+    return ValidationReport(
+        scanned=len(records),
+        invalid_persons=invalid_persons,
+        issue_count=len(issues),
+        page=page,
+        size=size,
+        issues=page_issues,
+    )
 
 
 def _import_params(row: PersonImportRow) -> dict[str, object]:

@@ -31,6 +31,7 @@ from app.modules.person.service import (
     import_persons,
     list_consents,
     search_persons,
+    validate_persons,
 )
 from app.shared.principal import Principal
 from app.shared.time import now_local
@@ -178,6 +179,24 @@ def build_router(
         content = await file.read(MAX_IMPORT_BYTES + 1)
         result = await import_persons(session, content=content, principal=principal, audit=audit)
         return ok(result.to_dict(), trace_id=_trace_id(request))
+
+    @router.get("/persons/validation")
+    async def person_validation(
+        request: Request,
+        principal: Annotated[Principal, Depends(get_current_principal)],
+        audit: Annotated[AuditRecorder, Depends(require_audit("QUERY", purpose="TRACE"))],
+        session: Annotated[AsyncSession, Depends(get_session)],
+        page: Annotated[int, Query(ge=1)] = 1,
+        size: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = DEFAULT_PAGE_SIZE,
+    ) -> dict[str, Any]:
+        condition = _condition(dataset="persons", op="validate", page=page, size=size)
+        try:
+            report = await validate_persons(session, principal=principal, page=page, size=size)
+        except AppError:
+            await audit.record(result_cnt=0, query_cond=condition)
+            raise
+        await audit.record(result_cnt=report.issue_count, query_cond=condition)
+        return ok(report.to_dict(), trace_id=_trace_id(request))
 
     @router.get("/persons/{person_id}")
     async def person_detail(
