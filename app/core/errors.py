@@ -4,6 +4,7 @@
 """
 
 from enum import IntEnum
+from typing import Any
 
 
 class ErrorCode(IntEnum):
@@ -18,6 +19,7 @@ class ErrorCode(IntEnum):
     RANGE_TOO_WIDE = 42201
     RESULT_TOO_LARGE = 42202
     INGEST_REJECTED = 42203
+    IMPORT_REJECTED = 42204
     INTERNAL_ERROR = 50001
     AUDIT_UNAVAILABLE = 50301
     AUTH_UNAVAILABLE = 50302
@@ -30,9 +32,11 @@ class AppError(Exception):
     status_code: int = 500
     message: str = "服务内部错误"
 
-    def __init__(self, message: str | None = None) -> None:
+    def __init__(self, message: str | None = None, data: Any = None) -> None:
         if message is not None:
             self.message = message
+        # 仅放可安全回显的结构化信息（如逐行校验问题），不得包含敏感数据
+        self.data = data
         super().__init__(self.message)
 
 
@@ -98,6 +102,14 @@ class IngestRejectedError(AppError):
     code = ErrorCode.INGEST_REJECTED
     status_code = 422
     message = "批次未通过校验，已整批拒收"
+
+
+class ImportRejectedError(AppError):
+    """人员导入文件未通过校验，整批拒收；`data` 携带逐行问题（不含敏感值）。"""
+
+    code = ErrorCode.IMPORT_REJECTED
+    status_code = 422
+    message = "导入文件未通过校验，已整批拒收"
 
 
 class AuthUnavailableError(AppError):

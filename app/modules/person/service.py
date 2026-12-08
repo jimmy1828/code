@@ -8,20 +8,23 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Any
+from typing import Any, Protocol
 
 from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Row
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import (
     GrantRequiredError,
+    ImportRejectedError,
     InvalidParamError,
     NotFoundError,
     PermissionDeniedError,
     ResultTooLargeError,
     ScopeNotAllowedError,
 )
+from app.modules.person.import_csv import PersonImportRow, parse_persons_csv
 from app.shared.principal import Principal
 
 MAX_PAGE_SIZE = 50
@@ -42,6 +45,8 @@ READ_ROLES = frozenset(GLOBAL_ROLES | {"dept_admin", "viewer"})
 COMPLIANCE_ROLES = frozenset(GLOBAL_ROLES | {"dept_admin"})
 # 批量导出属高敏感操作：仅全局角色与部门管理员可发起，且必须另持导出授权单。
 EXPORT_ROLES = COMPLIANCE_ROLES
+# 人员主数据导入是写操作：仅系统管理员与安全管理员可执行，全程留痕。
+IMPORT_ROLES = frozenset({"sys_admin", "security_admin"})
 
 FACE_STATUS_LABELS = {1: "有效", 2: "已撤回", 3: "已失效"}
 PURPOSE_LABELS = {"ACCESS": "门禁通行", "ATTEND": "考勤", "TRACE": "安全追溯"}
@@ -94,6 +99,33 @@ _EXPORT_KEYWORD_SQL = text(
     "SELECT " + _COLUMNS + " FROM persons WHERE dept_id = :dept_id "  # noqa: S608
     "AND (" + _MATCH + ") ORDER BY person_id LIMIT :limit"
 )
+# 导入 upsert：以 person_id 为主键覆盖可变字段，created_at 保留首次入库值
+_UPSERT_PERSON_SQL = text(
+    "INSERT INTO persons (person_id, student_no, staff_no, cert_hash, name, dept_id, "
+    "dept_name, person_type, status, source_system, created_at, updated_at) VALUES "
+    "(:person_id, :student_no, :staff_no, :cert_hash, :name, :dept_id, :dept_name, "
+    ":person_type, :status, :source_system, :created_at, :updated_at) AS new "
+    "ON DUPLICATE KEY UPDATE student_no=new.student_no, staff_no=new.staff_no, "
+    "cert_hash=new.cert_hash, name=new.name, dept_id=new.dept_id, dept_name=new.dept_name, "
+    "person_type=new.person_type, status=new.status, source_system=new.source_system, "
+    "updated_at=new.updated_at"
+)
+
+
+class ImportAuditWriter(Protocol):
+    """路由层的 `AuditRecorder` 结构兼容即可，避免 service 依赖 FastAPI 依赖注入。"""
+
+    async def record(
+        self,
+        *,
+        result_cnt: int | None = None,
+        target_id: str | None = None,
+        query_cond: str | None = None,
+        grant_id: int | None = None,
+        outcome: str | None = None,
+    ) -> None: ...
+
+
 # 人脸引用：只取状态与时间，`feature_ref` 属敏感引用，任何接口都不返回明文
 _FACE_SQL = text(
     "SELECT person_id, feature_version, captured_at, source_system, status, updated_at "
@@ -174,6 +206,15 @@ class PersonExport:
     dept_id: str
     items: list[PersonView]
     grant_id: int
+
+
+@dataclass(frozen=True, slots=True)
+class ImportResult:
+    total: int
+    written: int
+
+    def to_dict(self) -> dict[str, object]:
+        return {"dataset": "persons", "total": self.total, "written": self.written}
 
 
 @dataclass(frozen=True, slots=True)
@@ -532,3 +573,72 @@ async def export_persons(
     if len(rows) > limit:
         raise ResultTooLargeError(f"导出条数超过上限 {limit}，请缩小范围或申请更高额度")
     return PersonExport(dept_id=dept, items=[_view(row) for row in rows], grant_id=grant_id)
+
+
+def _import_params(row: PersonImportRow) -> dict[str, object]:
+    return {
+        "person_id": row.person_id,
+        "student_no": row.student_no,
+        "staff_no": row.staff_no,
+        "cert_hash": row.cert_hash,
+        "name": row.name,
+        "dept_id": row.dept_id,
+        "dept_name": row.dept_name,
+        "person_type": row.person_type,
+        "status": row.status,
+        "source_system": row.source_system,
+        "created_at": row.created_at,
+        "updated_at": row.updated_at,
+    }
+
+
+async def import_persons(
+    session: AsyncSession,
+    *,
+    content: bytes,
+    principal: Principal,
+    audit: ImportAuditWriter,
+) -> ImportResult:
+    """整批导入人员主数据：校验→单事务 upsert→审计闭环。
+
+    任一行不合法即整批拒收；唯一标识冲突整批回滚；写入前记 ATTEMPT、提交后记 SUCCESS。
+    """
+    if principal.role not in IMPORT_ROLES:
+        raise PermissionDeniedError("无权导入人员数据")
+    try:
+        rows = parse_persons_csv(content)
+    except ImportRejectedError as exc:
+        problems = exc.data.get("problems", []) if isinstance(exc.data, dict) else []
+        await audit.record(
+            result_cnt=0,
+            query_cond=f"dataset=persons;import=rejected;problems={len(problems)}",
+            outcome="REJECTED",
+        )
+        raise
+
+    params = [_import_params(row) for row in rows]
+    try:
+        await session.execute(_UPSERT_PERSON_SQL, params)
+        await audit.record(
+            result_cnt=len(params),
+            query_cond="dataset=persons;import=upsert",
+            outcome="ATTEMPT",
+        )
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        await audit.record(
+            result_cnt=0,
+            query_cond="dataset=persons;import=conflict",
+            outcome="REJECTED",
+        )
+        raise InvalidParamError("学号/工号/证件哈希与既有人员冲突，整批已回滚") from exc
+    except Exception:
+        await session.rollback()
+        raise
+    await audit.record(
+        result_cnt=len(params),
+        query_cond="dataset=persons;import=upsert",
+        outcome="SUCCESS",
+    )
+    return ImportResult(total=len(params), written=len(params))

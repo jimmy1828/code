@@ -19,4 +19,4 @@ def ok(data: Any = None, trace_id: str | None = None) -> dict[str, Any]:
 
 
 def fail(error: AppError, trace_id: str | None = None) -> dict[str, Any]:
-    return envelope(error.code, error.message, None, trace_id)
+    return envelope(error.code, error.message, error.data, trace_id)

@@ -8,7 +8,7 @@ import io
 from collections.abc import Callable
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Path, Query, Request
+from fastapi import APIRouter, Depends, File, Path, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,6 +17,7 @@ from app.auth.deps import get_current_principal
 from app.core.db import get_session
 from app.core.errors import AppError
 from app.core.response import ok
+from app.modules.person.import_csv import MAX_IMPORT_BYTES
 from app.modules.person.service import (
     DEFAULT_PAGE_SIZE,
     GLOBAL_ROLES,
@@ -27,6 +28,7 @@ from app.modules.person.service import (
     export_persons,
     get_face_status,
     get_person_detail,
+    import_persons,
     list_consents,
     search_persons,
 )
@@ -163,6 +165,19 @@ def build_router(
                 "X-Content-Type-Options": "nosniff",
             },
         )
+
+    @router.post("/persons/import")
+    async def import_person_csv(
+        request: Request,
+        principal: Annotated[Principal, Depends(get_current_principal)],
+        audit: Annotated[AuditRecorder, Depends(require_audit("IMPORT"))],
+        session: Annotated[AsyncSession, Depends(get_session)],
+        file: Annotated[UploadFile, File(description="人员主数据 CSV，UTF-8，12 列")],
+    ) -> dict[str, Any]:
+        # 多读 1 字节用于识别超限；文件只驻留内存，不落盘
+        content = await file.read(MAX_IMPORT_BYTES + 1)
+        result = await import_persons(session, content=content, principal=principal, audit=audit)
+        return ok(result.to_dict(), trace_id=_trace_id(request))
 
     @router.get("/persons/{person_id}")
     async def person_detail(
