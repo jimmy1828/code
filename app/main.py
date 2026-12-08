@@ -28,6 +28,7 @@ from app.modules.ops.queue import recover_stale_processing
 from app.modules.ops.router import router as ops_router
 from app.modules.ops.scanner import scan_staging_once
 from app.modules.ops.scheduler import build_scheduler
+from app.modules.person.router import build_router as build_person_router
 from app.modules.person.service import get_person_brief as load_person_brief
 
 logger = logging.getLogger("gams")
@@ -135,6 +136,7 @@ def create_app(session_store: SessionStore | None = None) -> FastAPI:
     app.include_router(
         build_access_router(resolve_person=resolve_person, grant_checker=check_grant)
     )
+    app.include_router(build_person_router(grant_checker=check_grant))
 
     @app.get("/healthz", tags=["ops"])
     async def healthz(request: Request) -> dict[str, Any]:

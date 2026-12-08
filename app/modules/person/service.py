@@ -1,11 +1,70 @@
-"""人员域服务接口：跨模块只能通过这些函数协作，不直接引用 ORM 模型。"""
+"""人员域服务接口：跨模块只能通过这些函数协作，不直接引用 ORM 模型。
 
+数据范围（ABAC）与授权单判定全部在本层完成；路由层只做参数解析与审计编排。
+返回值一律不含 `cert_hash`，人脸特征只允许返回引用状态，不返回本体。
+"""
+
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import bindparam, text
+from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.person.models import Person
+from app.core.errors import (
+    InvalidParamError,
+    NotFoundError,
+    PermissionDeniedError,
+    ScopeNotAllowedError,
+)
+from app.shared.principal import Principal
+
+MAX_PAGE_SIZE = 50
+DEFAULT_PAGE_SIZE = 20
+MIN_KEYWORD_LEN = 2
+MAX_KEYWORD_LEN = 64
+TIME_FORMAT = "%Y-%m-%d %H:%M:%S.%f"
+
+GLOBAL_ROLES = frozenset({"sys_admin", "security_admin", "audit_admin"})
+READ_ROLES = frozenset(GLOBAL_ROLES | {"dept_admin", "viewer"})
+
+GrantChecker = Callable[[AsyncSession, str, frozenset[str]], Awaitable[int | None]]
+
+# 关键词命中：person_id / 学号 / 工号 / 姓名模糊 / 别名（卡号等）精确匹配。
+# `ESCAPE '!'` 防止用户输入的 % 和 _ 被当成通配符。
+_MATCH = (
+    "person_id = :kw OR student_no = :kw OR staff_no = :kw "
+    "OR name LIKE :pattern ESCAPE '!' "
+    "OR person_id IN (SELECT a.person_id FROM person_alias a WHERE a.source_pk = :kw)"
+)
+_COLUMNS = (
+    "person_id, student_no, staff_no, name, dept_id, dept_name, "
+    "person_type, status, source_system, updated_at"
+)
+# 仅拼接常量片段，所有值均通过绑定参数传入（S608 按「字符串拼接即注入」误报）
+_SEARCH_SQL = text(
+    "SELECT " + _COLUMNS + " FROM persons WHERE (" + _MATCH + ") "  # noqa: S608
+    "ORDER BY person_id LIMIT :limit OFFSET :offset"
+)
+_SEARCH_SCOPED_SQL = text(
+    "SELECT " + _COLUMNS + " FROM persons WHERE (" + _MATCH + ") "  # noqa: S608
+    "AND dept_id IN :depts ORDER BY person_id LIMIT :limit OFFSET :offset"
+).bindparams(bindparam("depts", expanding=True))
+_SEARCH_COUNT_SQL = text(
+    "SELECT COUNT(*) FROM persons WHERE (" + _MATCH + ")"  # noqa: S608
+)
+_SEARCH_COUNT_SCOPED_SQL = text(
+    "SELECT COUNT(*) FROM persons WHERE (" + _MATCH + ") "  # noqa: S608
+    "AND dept_id IN :depts"
+).bindparams(bindparam("depts", expanding=True))
+_DISTINCT_DEPT_SQL = text(
+    "SELECT DISTINCT dept_id FROM persons WHERE (" + _MATCH + ")"  # noqa: S608
+)
+_DETAIL_SQL = text(
+    "SELECT " + _COLUMNS + " FROM persons WHERE person_id = :person_id"  # noqa: S608
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -15,12 +74,203 @@ class PersonBrief:
     dept_id: str
 
 
+@dataclass(frozen=True, slots=True)
+class PersonView:
+    person_id: str
+    student_no: str | None
+    staff_no: str | None
+    name: str
+    dept_id: str
+    dept_name: str | None
+    person_type: int
+    status: int
+    source_system: str
+    updated_at: datetime
+
+    def to_dict(self, *, mask_name: bool = True) -> dict[str, object]:
+        return {
+            "person_id": self.person_id,
+            "student_no": self.student_no,
+            "staff_no": self.staff_no,
+            "name": _mask(self.name) if mask_name else self.name,
+            "dept_id": self.dept_id,
+            "dept_name": self.dept_name,
+            "person_type": self.person_type,
+            "status": self.status,
+            "source_system": self.source_system,
+            "updated_at": self.updated_at.strftime(TIME_FORMAT)[:-3],
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class PersonPage:
+    total: int
+    page: int
+    size: int
+    items: list[PersonView]
+    grant_id: int | None = None
+
+    def to_dict(self, *, mask_name: Callable[[PersonView], bool]) -> dict[str, object]:
+        data: dict[str, object] = {
+            "total": self.total,
+            "page": self.page,
+            "size": self.size,
+            "items": [item.to_dict(mask_name=mask_name(item)) for item in self.items],
+        }
+        if self.grant_id is not None:
+            data["grant_id"] = self.grant_id
+        return data
+
+
+@dataclass(frozen=True, slots=True)
+class PersonDetail:
+    person: PersonView
+    grant_id: int | None = None
+
+
 async def get_person_brief(session: AsyncSession, person_id: str) -> PersonBrief | None:
     """只取查询展示与数据范围判定所需的最小字段。"""
-    stmt = select(Person.person_id, Person.name, Person.dept_id).where(
-        Person.person_id == person_id
-    )
-    row = (await session.execute(stmt)).first()
+    stmt = text("SELECT person_id, name, dept_id FROM persons WHERE person_id = :person_id")
+    row = (await session.execute(stmt, {"person_id": person_id})).first()
     if row is None:
         return None
     return PersonBrief(person_id=row[0], name=row[1], dept_id=row[2])
+
+
+def _mask(name: str) -> str:
+    if len(name) <= 1:
+        return name
+    return name[0] + "*" * (len(name) - 1)
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+
+
+def _validate_keyword(keyword: str) -> str:
+    value = keyword.strip()
+    if len(value) < MIN_KEYWORD_LEN:
+        raise InvalidParamError(f"关键词至少 {MIN_KEYWORD_LEN} 个字符")
+    if len(value) > MAX_KEYWORD_LEN:
+        raise InvalidParamError(f"关键词不得超过 {MAX_KEYWORD_LEN} 个字符")
+    return value
+
+
+def _validate_paging(page: int, size: int) -> None:
+    if page < 1:
+        raise InvalidParamError("页码必须大于等于 1")
+    if not 1 <= size <= MAX_PAGE_SIZE:
+        raise InvalidParamError(f"每页条数必须在 1 到 {MAX_PAGE_SIZE} 之间")
+
+
+def _require_read_role(principal: Principal) -> None:
+    if principal.role not in READ_ROLES:
+        raise PermissionDeniedError("无权查询人员信息")
+
+
+def _view(row: Row[Any]) -> PersonView:
+    return PersonView(
+        person_id=row[0],
+        student_no=row[1],
+        staff_no=row[2],
+        name=row[3],
+        dept_id=row[4],
+        dept_name=row[5],
+        person_type=row[6],
+        status=row[7],
+        source_system=row[8],
+        updated_at=row[9],
+    )
+
+
+async def _scoped_depts(
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    params: dict[str, object],
+    grant_checker: GrantChecker,
+) -> tuple[frozenset[str] | None, int | None]:
+    """解析本次检索允许的部门集合。
+
+    返回 `(None, None)` 表示全局可见；返回 `(部门集合, grant_id)` 表示需按集合过滤。
+    范围外部门必须由一张覆盖全部范围的授权单兜底，否则直接拒绝。
+    """
+    if principal.role in GLOBAL_ROLES:
+        return None, None
+
+    rows = (await session.execute(_DISTINCT_DEPT_SQL, params)).all()
+    matched = frozenset(str(row[0]) for row in rows if row[0] is not None)
+    if not matched:
+        return frozenset(), None
+
+    allowed = frozenset(principal.dept_ids)
+    outside = matched - allowed
+    if not outside:
+        return matched, None
+
+    grant_id = await grant_checker(session, principal.user_id, outside)
+    if grant_id is None:
+        raise ScopeNotAllowedError()
+    return matched, grant_id
+
+
+async def search_persons(
+    session: AsyncSession,
+    *,
+    keyword: str,
+    principal: Principal,
+    grant_checker: GrantChecker,
+    page: int = 1,
+    size: int = DEFAULT_PAGE_SIZE,
+) -> PersonPage:
+    """按关键词检索人员，结果按数据范围裁剪；跨部门必须有授权单。"""
+    _require_read_role(principal)
+    value = _validate_keyword(keyword)
+    _validate_paging(page, size)
+
+    params: dict[str, object] = {"kw": value, "pattern": f"%{_escape_like(value)}%"}
+    depts, grant_id = await _scoped_depts(
+        session, principal=principal, params=params, grant_checker=grant_checker
+    )
+    if depts is not None and not depts:
+        return PersonPage(total=0, page=page, size=size, items=[], grant_id=grant_id)
+
+    paging: dict[str, object] = {"limit": size, "offset": (page - 1) * size}
+    if depts is None:
+        total = int((await session.scalar(_SEARCH_COUNT_SQL, params)) or 0)
+        rows = (await session.execute(_SEARCH_SQL, {**params, **paging})).all()
+    else:
+        scoped_params: dict[str, object] = {**params, "depts": sorted(depts)}
+        total = int((await session.scalar(_SEARCH_COUNT_SCOPED_SQL, scoped_params)) or 0)
+        rows = (await session.execute(_SEARCH_SCOPED_SQL, {**scoped_params, **paging})).all()
+
+    return PersonPage(
+        total=total,
+        page=page,
+        size=size,
+        items=[_view(row) for row in rows],
+        grant_id=grant_id,
+    )
+
+
+async def get_person_detail(
+    session: AsyncSession,
+    *,
+    person_id: str,
+    principal: Principal,
+    grant_checker: GrantChecker,
+) -> PersonDetail:
+    """人员详情；不返回证件哈希、人脸特征值与任何行踪数据。"""
+    _require_read_role(principal)
+    row = (await session.execute(_DETAIL_SQL, {"person_id": person_id})).first()
+    if row is None:
+        raise NotFoundError("人员不存在")
+
+    view = _view(row)
+    if principal.role in GLOBAL_ROLES or view.dept_id in principal.dept_ids:
+        return PersonDetail(person=view)
+
+    grant_id = await grant_checker(session, principal.user_id, frozenset({view.dept_id}))
+    if grant_id is None:
+        raise ScopeNotAllowedError()
+    return PersonDetail(person=view, grant_id=grant_id)
