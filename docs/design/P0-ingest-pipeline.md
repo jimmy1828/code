@@ -529,10 +529,15 @@ stmt = (
 
 - 读接口角色矩阵：`sys_admin/security_admin/audit_admin` 放行，`dept_admin/viewer/building_admin` 返回 403；
 - 重试接口角色矩阵：仅 `sys_admin/security_admin` 放行，其余 403；
-- 403 用例使用「SQL 即失败」的会话桩，证明越权请求不读库、不写审计。
+- 403 用例使用「SQL 即失败」的会话桩，证明越权请求不读库、不写审计；
+- 401：三个接口在无会话 Cookie 时返回 401，且不读库、不写审计；
+- 审计 fail-closed：审计写失败时三个接口均返回 503 且 `data` 为空（AC-5）；
+- 非 FAILED 批次（`status=1/2/3`）重试返回 400「仅失败的批次可重试」，并留痕 `result_cnt=0`；
+- 批次未入队、批次不存在分别返回 400 / 404，且均先写审计再抛错；
+- 响应体不含 `staging_path`、绝对路径与 `.csv`（AC-8）。
 
-> 已知缺口：ops 路由的 401、审计 fail-closed（503）、非 FAILED 批次拒绝重试、
-> 响应不含 staging 路径等 HTTP 级用例尚未自动化，验收前用 TestClient 补齐（可沿用本文件桩模式）。
+> 剩余缺口：审计 fail-closed 的「事务回滚」路径（重试接口 ATTEMPT 后提交失败）尚未覆盖；
+> 跨模块真实数据库联调仍依赖 8.3 脚本。
 
 ### 8.2 回归
 
@@ -562,7 +567,8 @@ KEEP=1 bash deploy/scripts/p0-8-integration-check.sh   # 保留测试数据便�
 仅操作 `p0-8-` 前缀测试数据并默认清理；不修改 `deploy/.env`，不提交任何变更。
 `access_time` 固定 2026-12-01 命中分区 `p202612`，跨月执行前需确认目标月分区已预建。
 
-未覆盖（仍需人工或单测）：403 角色校验、审计写失败 fail-closed（AC-5/AC-6）。
+未覆盖（仍需人工或单测）：403 角色校验已在 `tests/ops/test_ops_router.py` 自动化；
+审计写失败 fail-closed（AC-5）亦由单测覆盖，脚本仅验证审计成功落库。
 
 对应的手工步骤，便于逐项核对：
 
@@ -608,7 +614,7 @@ KEEP=1 bash deploy/scripts/p0-8-integration-check.sh   # 保留测试数据便�
 
 - P0-1～P0-7 已完成并落库；`alembic upgrade head` 已到 `0004`，`alembic check` 无差异。
 - P0-8 已完成静态与单元验证：`ruff check` / `ruff format --check` / `lint-imports` / `mypy app ingest` / `pytest` 全部通过。
-- 未完成项：ops 路由其余 HTTP 级用例（见 8.1 已知缺口），以及需 Docker 环境的 8.3 手工联调。
+- 未完成项：需 Docker 环境的 8.3 手工联调（`deploy/scripts/p0-8-integration-check.sh` 尚未在部署机实跑）。
 
 ---
 
@@ -636,3 +642,4 @@ KEEP=1 bash deploy/scripts/p0-8-integration-check.sh   # 保留测试数据便�
 | 2026-12-03 | v1.2 | 按实现校准：扫描器签名与字段校验、`record_rejected_report(reason=)`、响应 `queue.*` 嵌套、重试分支语义、迁移链 head=0004、实际测试文件与已知缺口、实施状态 |
 | 2026-12-03 | v1.3 | §8.3 增加 `deploy/scripts/p0-8-integration-check.sh` 联调脚本与未覆盖项说明 |
 | 2026-12-03 | v1.4 | 新增 `tests/ops/test_ops_router.py`：ops 读/重试接口 403 角色矩阵，缺口收窄 |
+| 2026-12-08 | v1.5 | P0-9a：补齐 401、审计 fail-closed（503）、非 FAILED 拒绝重试、未入队/不存在、响应不含 staging 路径等 HTTP 级用例；8.1 缺口仅剩重试事务回滚路径 |
