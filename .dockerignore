@@ -16,3 +16,5 @@ staging/
 *.log
 deploy/.env
 deploy/nginx/certs/
+frontend/node_modules/
+frontend/dist/

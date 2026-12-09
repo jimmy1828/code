@@ -72,8 +72,12 @@ services:
     entrypoint: ["/opt/venv/bin/alembic"]
     command: ["upgrade", "head"]
 
+  # 前端静态资源 + 边缘反代：镜像内已烘焙 dist 与 Nginx 配置
   nginx:
-    image: nginx:1.27-alpine
+    build:
+      context: ..
+      dockerfile: deploy/nginx/Dockerfile
+    image: gams-web:0.1.0
     container_name: gams-nginx
     restart: unless-stopped
     networks:
@@ -81,8 +85,6 @@ services:
         ipv4_address: 10.77.0.10
     ports:
       - "80:80"
-    volumes:
-      - ./nginx/gams.conf:/etc/nginx/conf.d/default.conf:ro
     depends_on:
       app:
         condition: service_healthy
