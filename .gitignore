@@ -14,3 +14,9 @@ coverage.xml
 ~$*.xlsx
 data/
 staging/
+
+# frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.env.local
+frontend/*.tsbuildinfo

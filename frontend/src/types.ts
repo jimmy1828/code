@@ -1,0 +1,91 @@
+export interface AuthUser {
+  user_id: string
+  role: string
+  dept_ids: string[]
+  building_ids: string[]
+}
+
+export interface PersonItem {
+  person_id: string
+  student_no: string | null
+  staff_no: string | null
+  name: string
+  dept_id: string
+  dept_name: string | null
+  person_type: number
+  status: number
+  source_system: string
+  updated_at: string
+}
+
+export interface PersonPage {
+  total: number
+  page: number
+  size: number
+  items: PersonItem[]
+  grant_id?: number
+}
+
+export interface AccessRecordItem {
+  person_id: string
+  gate_id: string
+  gate_name: string | null
+  access_time: string
+  direction: number
+  auth_type: number
+  result: number
+  device_id: string | null
+  source_system: string
+}
+
+export interface AccessResult {
+  total: number
+  page: number
+  size: number
+  items: AccessRecordItem[]
+  grant_id?: number
+  person?: { person_id: string; name: string; dept_id: string }
+  gate?: { gate_id: string; gate_name: string; building_id: string }
+}
+
+export interface DiagnoseGate {
+  gate_id: string
+  gate_name: string
+  building_id: string
+  status: number
+  status_text: string
+  direction_mode: number
+  direction_mode_text: string
+  device_id: string | null
+}
+
+export interface DiagnoseWindow {
+  record_count: number
+  direction_conflict_count: number
+  max_ingest_lag_seconds: number | null
+  avg_ingest_lag_seconds: number | null
+}
+
+export interface DiagnoseReconcile {
+  batch_count: number
+  declared_total: number
+  accepted_total: number
+  diff: number
+  diff_ratio: number
+  alert: boolean
+}
+
+export interface DiagnoseVerdict {
+  code: string
+  text: string
+  confidence: string
+  evidence: string[]
+}
+
+export interface DiagnoseResult {
+  gate: DiagnoseGate
+  window: DiagnoseWindow
+  reconcile: DiagnoseReconcile
+  verdict: DiagnoseVerdict
+  grant_id?: number
+}
