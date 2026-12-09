@@ -31,6 +31,19 @@ def test_cas_service_is_fixed_in_config() -> None:
     )
 
 
+def test_web_home_url_allows_relative_or_http() -> None:
+    assert Settings().web_home_url == "/"
+    assert Settings(web_home_url="/access").web_home_url == "/access"
+    assert Settings(web_home_url="https://gams.example.edu.cn/").web_home_url == (
+        "https://gams.example.edu.cn/"
+    )
+
+    with pytest.raises(ValidationError):
+        Settings(web_home_url="//evil.example.com")
+    with pytest.raises(ValidationError):
+        Settings(web_home_url="javascript:alert(1)")
+
+
 def test_decode_cas_attribute_chinese() -> None:
     encoded = base64.b64encode("王强".encode()).decode("ascii")
     assert decode_cas_attribute(encoded) == "王强"

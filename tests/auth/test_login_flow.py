@@ -36,7 +36,7 @@ def test_callback_sets_session_and_me_works(
 
     monkeypatch.setattr("app.auth.router.validate_ticket", fake_validate)
 
-    response = client.get("/auth/cas/callback", params={"ticket": "ST-1"})
+    response = client.get("/auth/cas/callback", params={"ticket": "ST-1", "format": "json"})
     assert response.status_code == 200
     data = response.json()["data"]
     assert data["user_id"] == "u1"
@@ -53,6 +53,26 @@ def test_callback_sets_session_and_me_works(
     me = client.get("/auth/me")
     assert me.status_code == 200
     assert me.json()["data"]["building_ids"] == ["B01"]
+
+
+def test_callback_redirects_browser_to_home(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fake_validate(ticket: str) -> CasIdentity | None:
+        return CasIdentity("u2", {"role": "viewer"})
+
+    monkeypatch.setattr("app.auth.router.validate_ticket", fake_validate)
+
+    response = client.get(
+        "/auth/cas/callback",
+        params={"ticket": "ST-2"},
+        headers={"accept": "text/html,application/xhtml+xml"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 302
+    assert response.headers["location"] == "/"
+    assert response.cookies.get("gams_session")
+    assert client.get("/auth/me").status_code == 200
 
 
 def test_callback_invalid_ticket_rejected(
@@ -86,7 +106,7 @@ def test_logout_destroys_session(client: TestClient, monkeypatch: pytest.MonkeyP
         return CasIdentity("u9", {"role": "viewer"})
 
     monkeypatch.setattr("app.auth.router.validate_ticket", fake_validate)
-    client.get("/auth/cas/callback", params={"ticket": "ST-9"})
+    client.get("/auth/cas/callback", params={"ticket": "ST-9", "format": "json"})
     assert client.get("/auth/me").status_code == 200
 
     response = client.post("/auth/logout", follow_redirects=False)

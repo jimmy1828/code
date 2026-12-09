@@ -1,7 +1,8 @@
 """CAS 登录入口、回调与注销。
 
 - `/auth/login`：302 到 CAS 登录页（service 来自配置，不接受请求参数）；
-- `/auth/cas/callback`：校验票据 → 建会话 → 下发 HttpOnly Cookie → 返回主体 JSON；
+- `/auth/cas/callback`：校验票据 → 建会话 → 下发 HttpOnly Cookie → 302 回系统首页
+  （配置 `web_home_url`；显式要求 JSON 的程序化调用保留原 JSON 响应）；
 - `/auth/logout`：先销毁本地会话，再 302 到 CAS logout。
 """
 
@@ -38,6 +39,14 @@ def _trace_id(request: Request) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _wants_json(request: Request) -> bool:
+    """仅当调用方显式要求时才返回 JSON，浏览器默认走 302 回系统首页。"""
+    if request.query_params.get("format") == "json":
+        return True
+    accept = request.headers.get("accept", "")
+    return "application/json" in accept and "text/html" not in accept
+
+
 @router.get("/login")
 async def login() -> RedirectResponse:
     return RedirectResponse(build_login_url(), status_code=302)
@@ -48,7 +57,7 @@ async def cas_callback(
     request: Request,
     store: SessionDep,
     ticket: Annotated[str, Query(min_length=1)],
-) -> JSONResponse:
+) -> Response:
     identity = await validate_ticket(ticket)
     if identity is None:
         raise NotAuthenticatedError("票据无效或已过期")
@@ -57,17 +66,20 @@ async def cas_callback(
     session_id = await store.create(principal)
 
     settings = get_settings()
-    response = JSONResponse(
-        ok(
-            {
-                "user_id": principal.user_id,
-                "role": principal.role,
-                "dept_ids": list(principal.dept_ids),
-                "building_ids": list(principal.building_ids),
-            },
-            trace_id=_trace_id(request),
+    if _wants_json(request):
+        response: Response = JSONResponse(
+            ok(
+                {
+                    "user_id": principal.user_id,
+                    "role": principal.role,
+                    "dept_ids": list(principal.dept_ids),
+                    "building_ids": list(principal.building_ids),
+                },
+                trace_id=_trace_id(request),
+            )
         )
-    )
+    else:
+        response = RedirectResponse(settings.web_home_url, status_code=302)
     response.set_cookie(
         settings.session_cookie_name,
         session_id,

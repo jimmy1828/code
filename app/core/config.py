@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     cas_service: str
     cas_timeout_seconds: float = 5.0
 
+    # 认证成功后回到的系统首页：站内相对路径（默认 /）或显式绝对地址
+    web_home_url: str = "/"
+
     # 会话：Redis 存储，Cookie 只放随机会话号；生产强制 Secure
     session_ttl_seconds: int = 8 * 3600
     session_cookie_name: str = "gams_session"
@@ -64,6 +67,18 @@ class Settings(BaseSettings):
         parsed = urlparse(value)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise ValueError("CAS service 必须是配置中写死的绝对地址，禁止由请求参数决定")
+        return value
+
+    @field_validator("web_home_url")
+    @classmethod
+    def _web_home_url_safe(cls, value: str) -> str:
+        parsed = urlparse(value)
+        if parsed.scheme:
+            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+                raise ValueError("登录后跳转地址只允许 http/https 绝对地址或站内相对路径")
+            return value
+        if not value.startswith("/") or value.startswith("//"):
+            raise ValueError("登录后跳转地址只允许 http/https 绝对地址或站内相对路径")
         return value
 
     @field_validator(
