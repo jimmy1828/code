@@ -7,6 +7,7 @@ import logging
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import datetime
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -21,13 +22,22 @@ from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.response import fail
 from app.modules.access.router import build_router as build_access_router
-from app.modules.access.service import PersonBrief as AccessPersonBrief
+from app.modules.access.service import (
+    PersonBrief as AccessPersonBrief,
+)
+from app.modules.access.service import (
+    get_gate_diagnostic,
+    get_gate_window_stat,
+)
 from app.modules.admin.router import router as admin_router
 from app.modules.admin.service import GRANT_TYPE_EXPORT, find_grant, find_grant_allowance
+from app.modules.diagnose.router import build_router as build_diagnose_router
+from app.modules.diagnose.rules import GateEvidence, ReconcileEvidence, WindowEvidence
 from app.modules.ops.queue import recover_stale_processing
 from app.modules.ops.router import router as ops_router
 from app.modules.ops.scanner import scan_staging_once
 from app.modules.ops.scheduler import build_scheduler
+from app.modules.ops.service import list_reconcile_stats
 from app.modules.person.router import build_router as build_person_router
 from app.modules.person.service import get_person_brief as load_person_brief
 
@@ -58,6 +68,44 @@ async def check_export_grant(
     if allowance is None:
         return None
     return allowance.grant_id, allowance.max_rows
+
+
+async def read_gate_evidence(session: AsyncSession, gate_id: str) -> GateEvidence | None:
+    """跨模块适配：access 返回自身快照，diagnose 只接收自己的证据类型。"""
+    snapshot = await get_gate_diagnostic(session, gate_id)
+    if snapshot is None:
+        return None
+    return GateEvidence(
+        gate_id=snapshot.gate_id,
+        gate_name=snapshot.gate_name,
+        building_id=snapshot.building_id,
+        status=snapshot.status,
+        direction_mode=snapshot.direction_mode,
+        device_id=snapshot.device_id,
+    )
+
+
+async def read_window_evidence(
+    session: AsyncSession, gate_id: str, start: datetime, end: datetime
+) -> WindowEvidence:
+    stat = await get_gate_window_stat(session, gate_id, start, end)
+    return WindowEvidence(
+        record_count=stat.record_count,
+        direction_conflict_count=stat.direction_conflict_count,
+        max_ingest_lag_seconds=stat.max_ingest_lag_seconds,
+        avg_ingest_lag_seconds=stat.avg_ingest_lag_seconds,
+    )
+
+
+async def read_reconcile_evidence(
+    session: AsyncSession, start: datetime, end: datetime
+) -> ReconcileEvidence:
+    stats = await list_reconcile_stats(session, start=start, end=end)
+    return ReconcileEvidence(
+        batch_count=len(stats),
+        declared_total=sum(item.declared_count for item in stats),
+        accepted_total=sum(item.accepted_count for item in stats),
+    )
 
 
 async def app_error_handler(request: Request, exc: Exception) -> JSONResponse:
@@ -150,6 +198,14 @@ def create_app(session_store: SessionStore | None = None) -> FastAPI:
     )
     app.include_router(
         build_person_router(grant_checker=check_grant, export_grant_checker=check_export_grant)
+    )
+    app.include_router(
+        build_diagnose_router(
+            gate_reader=read_gate_evidence,
+            stat_reader=read_window_evidence,
+            reconcile_reader=read_reconcile_evidence,
+            grant_checker=check_grant,
+        )
     )
 
     @app.get("/healthz", tags=["ops"])

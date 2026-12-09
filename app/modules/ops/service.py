@@ -692,3 +692,52 @@ async def retry_ingest_batch(
     if view is None:  # pragma: no cover - 刚更新即丢失属于存储异常
         raise NotFoundError("接入批次不存在")
     return view
+
+
+# ---- 故障归属判定只读证据：批次对账计数（diagnose 通过 main 注入调用） ----
+
+
+@dataclass(frozen=True, slots=True)
+class ReconcileStat:
+    batch_id: str
+    source_system: str
+    declared_count: int
+    accepted_count: int
+
+
+async def list_reconcile_stats(
+    session: AsyncSession,
+    *,
+    start: datetime,
+    end: datetime,
+    dataset: str = SUPPORTED_DATASET,
+) -> list[ReconcileStat]:
+    """按批次开始时间统计声明条数与校验通过条数，供对账差判定使用。
+
+    不放宽到路由层：本函数只读，不含角色判定与审计，由 diagnose 编排。
+    """
+    rows = (
+        await session.execute(
+            select(
+                IngestBatch.batch_id,
+                IngestBatch.source_system,
+                IngestBatch.declared_count,
+                IngestBatch.accepted_count,
+            )
+            .where(
+                IngestBatch.dataset == dataset,
+                IngestBatch.started_at >= start,
+                IngestBatch.started_at < end,
+            )
+            .order_by(IngestBatch.started_at, IngestBatch.batch_id)
+        )
+    ).all()
+    return [
+        ReconcileStat(
+            batch_id=str(row[0]),
+            source_system=str(row[1]),
+            declared_count=int(row[2]),
+            accepted_count=int(row[3]),
+        )
+        for row in rows
+    ]

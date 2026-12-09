@@ -271,3 +271,77 @@ async def query_by_gate(
         grant_id=grant_id,
         gate=gate,
     )
+
+
+# ---- 故障归属判定只读证据（diagnose 通过 main 注入调用，不反向依赖） ----
+
+_GATE_DIAGNOSTIC_SQL = text(
+    "SELECT gate_id, gate_name, building_id, status, direction_mode, device_id "
+    "FROM access_points WHERE gate_id = :gate_id"
+)
+# 方向冲突口径见 contracts/dataset_access_points.md TBD-AP-04：
+# direction_mode 1 仅进 / 2 仅出 / 3 双向，与流水 direction 不一致即冲突。
+_GATE_WINDOW_STAT_SQL = text(
+    "SELECT COUNT(*), "
+    "COALESCE(SUM(CASE WHEN p.direction_mode IN (1, 2) "
+    "AND r.direction <> p.direction_mode THEN 1 ELSE 0 END), 0), "
+    "MAX(TIMESTAMPDIFF(SECOND, r.access_time, r.ingest_at)), "
+    "AVG(TIMESTAMPDIFF(SECOND, r.access_time, r.ingest_at)) "
+    "FROM access_records r JOIN access_points p ON p.gate_id = r.gate_id "
+    "WHERE r.gate_id = :gate_id AND r.access_time >= :start AND r.access_time < :end"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class GateDiagnostic:
+    gate_id: str
+    gate_name: str
+    building_id: str
+    status: int
+    direction_mode: int
+    device_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class GateWindowStat:
+    record_count: int
+    direction_conflict_count: int
+    max_ingest_lag_seconds: int | None
+    avg_ingest_lag_seconds: float | None
+
+
+async def get_gate_diagnostic(session: AsyncSession, gate_id: str) -> GateDiagnostic | None:
+    """门点台账快照：状态、方向模式与主设备，仅用于诊断证据。"""
+    row = (await session.execute(_GATE_DIAGNOSTIC_SQL, {"gate_id": gate_id})).first()
+    if row is None:
+        return None
+    return GateDiagnostic(
+        gate_id=row[0],
+        gate_name=row[1],
+        building_id=row[2],
+        status=int(row[3]),
+        direction_mode=int(row[4]),
+        device_id=row[5],
+    )
+
+
+async def get_gate_window_stat(
+    session: AsyncSession, gate_id: str, start: datetime, end: datetime
+) -> GateWindowStat:
+    """窗口内门点流水聚合：条数、方向冲突与入库时延（秒）。"""
+    row = (
+        await session.execute(
+            _GATE_WINDOW_STAT_SQL,
+            {"gate_id": gate_id, "start": start, "end": end},
+        )
+    ).first()
+    if row is None:  # pragma: no cover - 聚合查询恒返回一行
+        return GateWindowStat(0, 0, None, None)
+    max_lag = row[2]
+    avg_lag = row[3]
+    return GateWindowStat(
+        record_count=int(row[0] or 0),
+        direction_conflict_count=int(row[1] or 0),
+        max_ingest_lag_seconds=int(max_lag) if max_lag is not None else None,
+        avg_ingest_lag_seconds=float(avg_lag) if avg_lag is not None else None,
+    )
