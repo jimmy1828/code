@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { ElMessage } from 'element-plus'
 import { reactive, ref } from 'vue'
 
 import { queryByGate, queryByPerson } from '@/api/access'

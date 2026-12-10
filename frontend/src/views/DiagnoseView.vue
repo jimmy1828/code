@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import * as echarts from 'echarts'
-import { ElMessage } from 'element-plus'
+import { BarChart } from 'echarts/charts'
+import { GridComponent, TooltipComponent } from 'echarts/components'
+import * as echarts from 'echarts/core'
+import { CanvasRenderer } from 'echarts/renderers'
 import { nextTick, onBeforeUnmount, ref } from 'vue'
 
 import { diagnoseAttribution } from '@/api/diagnose'
@@ -8,11 +10,14 @@ import { errorMessage } from '@/api/http'
 import type { DiagnoseResult } from '@/types'
 import { CONFIDENCE_TEXT, VERDICT_TAG_TYPE, VERDICT_TEXT } from '@/utils/enums'
 
+// 按需注册：只引入柱状图、坐标系、提示框与 Canvas 渲染器
+echarts.use([BarChart, GridComponent, TooltipComponent, CanvasRenderer])
+
 const gateId = ref('')
 const result = ref<DiagnoseResult | null>(null)
 const loading = ref(false)
 const chartRef = ref<HTMLDivElement | null>(null)
-let chart: echarts.ECharts | null = null
+let chart: ReturnType<typeof echarts.init> | null = null
 
 function pad(value: number): string {
   return String(value).padStart(2, '0')
