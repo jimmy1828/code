@@ -20,6 +20,7 @@ from app.modules.admin.service import (
     apply_grant,
     approve_grant,
     list_my_grants,
+    list_pending_grants,
     reject_grant,
 )
 from app.shared.principal import Principal
@@ -133,6 +134,25 @@ async def my_grants(
         principal=principal,
         audit=audit,
         status=status,
+        page=page,
+        size=size,
+    )
+    return ok(result.to_dict(), trace_id=_trace_id(request))
+
+
+@router.get("/pending")
+async def pending_grants(
+    request: Request,
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    audit: Annotated[AuditRecorder, Depends(require_audit("QUERY"))],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    page: Annotated[int, Query(ge=1)] = 1,
+    size: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = DEFAULT_PAGE_SIZE,
+) -> dict[str, Any]:
+    result = await list_pending_grants(
+        session,
+        principal=principal,
+        audit=audit,
         page=page,
         size=size,
     )

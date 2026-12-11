@@ -6,6 +6,10 @@ import Components from 'unplugin-vue-components/vite'
 import { ElementPlusResolver } from 'unplugin-vue-components/resolvers'
 import { defineConfig, loadEnv } from 'vite'
 
+// esbuild 是 Go 进程，默认会随依赖规模持续增长；内存紧张的机器上主动限高，
+// 让它提前回收，避免叠加 Node 堆把 Windows 提交内存顶满（VirtualAlloc errno=1455）。
+process.env.GOMEMLIMIT ??= '1GiB'
+
 // 开发期把 /api、/auth 代理到后端，避免跨域；生产由 Nginx 统一代理。
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
@@ -32,6 +36,10 @@ export default defineConfig(({ mode }) => {
     // 首次启动一次性预构建全部依赖：避免访问懒加载页面时反复触发
     // “new dependencies optimized → reloading”，也避免多次 esbuild 打包叠加占用内存。
     optimizeDeps: {
+      // 依赖预构建不生成 sourcemap：产物体积和 esbuild 打包内存占用都明显下降
+      esbuildOptions: {
+        sourcemap: false,
+      },
       include: [
         'vue',
         'vue-router',
@@ -62,6 +70,9 @@ export default defineConfig(({ mode }) => {
         'element-plus/es/components/select/style/css',
         'element-plus/es/components/option/style/css',
         'element-plus/es/components/date-picker/style/css',
+        'element-plus/es/components/dialog/style/css',
+        'element-plus/es/components/input-number/style/css',
+        'element-plus/es/components/message-box/style/css',
         'element-plus/es/components/radio-group/style/css',
         'element-plus/es/components/radio-button/style/css',
         'element-plus/es/components/button/style/css',

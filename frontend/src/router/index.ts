@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 
 import { useAuthStore } from '@/stores/auth'
+import { OPS_READ_ROLES } from '@/utils/enums'
 
 const routes: RouteRecordRaw[] = [
   {
@@ -32,6 +33,18 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/DiagnoseView.vue'),
         meta: { title: '故障归属判定' },
       },
+      {
+        path: 'grants',
+        name: 'grants',
+        component: () => import('@/views/GrantsView.vue'),
+        meta: { title: '授权单管理' },
+      },
+      {
+        path: 'ops',
+        name: 'ops',
+        component: () => import('@/views/OpsView.vue'),
+        meta: { title: '接入批次运维', roles: OPS_READ_ROLES },
+      },
     ],
   },
   {
@@ -60,6 +73,10 @@ router.beforeEach(async (to) => {
       name: 'login',
       query: to.fullPath && to.fullPath !== '/' ? { redirect: to.fullPath } : undefined,
     }
+  }
+  const roles = to.meta.roles as string[] | undefined
+  if (roles && auth.user && !roles.includes(auth.user.role)) {
+    return { name: 'forbidden' }
   }
   if (to.name === 'login' && auth.user) {
     return { name: 'access' }

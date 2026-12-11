@@ -89,3 +89,55 @@ export interface DiagnoseResult {
   verdict: DiagnoseVerdict
   grant_id?: number
 }
+
+export interface GrantItem {
+  grant_id: number
+  applicant_id: string
+  grant_type: number
+  scope_dept: string[]
+  max_rows: number | null
+  valid_from: string
+  valid_to: string
+  approver_id: string | null
+  status: number
+  purpose: string | null
+  created_at: string
+  decided_at: string | null
+  decision_note: string | null
+}
+
+export interface GrantPage {
+  total: number
+  page: number
+  size: number
+  items: GrantItem[]
+}
+
+export interface IngestBatchQueue {
+  status: number | null
+  retry_count: number | null
+  last_error_type: string | null
+}
+
+export interface IngestBatchItem {
+  batch_id: string
+  source_system: string
+  dataset: string
+  declared_count: number
+  received_count: number
+  accepted_count: number
+  rejected_count: number
+  status: number
+  status_text: string
+  reject_reason: string | null
+  started_at: string
+  finished_at: string | null
+  queue: IngestBatchQueue
+}
+
+export interface IngestBatchPage {
+  total: number
+  page: number
+  size: number
+  items: IngestBatchItem[]
+}

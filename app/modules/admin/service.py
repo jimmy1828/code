@@ -79,6 +79,13 @@ _COUNT_SQL = text("SELECT COUNT(*) FROM auth_grant WHERE applicant_id = :user_id
 _COUNT_BY_STATUS_SQL = text(
     "SELECT COUNT(*) FROM auth_grant WHERE applicant_id = :user_id AND status = :status"
 )
+_PENDING_LIST_SQL = text(
+    "SELECT grant_id, applicant_id, grant_type, scope_dept, max_rows, valid_from, valid_to, "
+    "approver_id, status, purpose, created_at, decided_at, decision_note "
+    "FROM auth_grant WHERE status = :pending "
+    "ORDER BY created_at ASC, grant_id ASC LIMIT :limit OFFSET :offset"
+)
+_PENDING_COUNT_SQL = text("SELECT COUNT(*) FROM auth_grant WHERE status = :pending")
 
 
 class AuditWriter(Protocol):
@@ -495,5 +502,38 @@ async def list_my_grants(
         outcome="SUCCESS",
         result_cnt=total,
         query_cond=f"scope=mine;status={status};page={page};size={size}",
+    )
+    return GrantPage(total=total, page=page, size=size, items=[_view(row) for row in rows])
+
+
+async def list_pending_grants(
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    audit: AuditWriter,
+    page: int = 1,
+    size: int = DEFAULT_PAGE_SIZE,
+) -> GrantPage:
+    """待审批授权单，按创建时间正序（先到先审）；先成功写审计再返回。"""
+    if principal.role not in APPROVER_ROLES:
+        raise PermissionDeniedError("仅系统管理员或安全管理员可查看待审批授权单")
+    if not 1 <= size <= MAX_PAGE_SIZE:
+        raise InvalidParamError(f"每页条数必须在 1 到 {MAX_PAGE_SIZE} 之间")
+
+    params: dict[str, object] = {"pending": GRANT_STATUS_PENDING}
+    total = int((await session.scalar(_PENDING_COUNT_SQL, params)) or 0)
+    rows = (
+        await session.execute(
+            _PENDING_LIST_SQL,
+            {**params, "limit": size, "offset": (page - 1) * size},
+        )
+    ).all()
+
+    await _write_audit(
+        audit,
+        target_id=principal.user_id,
+        outcome="SUCCESS",
+        result_cnt=total,
+        query_cond=f"scope=pending;page={page};size={size}",
     )
     return GrantPage(total=total, page=page, size=size, items=[_view(row) for row in rows])

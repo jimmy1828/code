@@ -273,6 +273,38 @@ def test_mine_audit_failure_blocks_data(client: TestClient) -> None:
     assert response.json()["code"] == int(ErrorCode.AUDIT_UNAVAILABLE)
 
 
+def test_pending_requires_approver_role(client: TestClient) -> None:
+    audit = _AuditService()
+    _override(
+        principal=Principal("u1", "dept_admin"),
+        session=_Session(rows=[_row()], total=1),
+        audit=audit,
+    )
+    response = client.get(f"{URL}/pending")
+
+    assert response.status_code == 403
+    assert audit.entries == []
+
+
+def test_pending_returns_page_after_audit(client: TestClient) -> None:
+    audit = _AuditService()
+    _override(
+        principal=Principal("admin1", "security_admin"),
+        session=_Session(rows=[_row(applicant_id="u2")], total=1),
+        audit=audit,
+    )
+    response = client.get(f"{URL}/pending")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["data"]["total"] == 1
+    assert body["data"]["items"][0]["applicant_id"] == "u2"
+    assert len(audit.entries) == 1
+    assert audit.entries[0].action == "QUERY"
+    assert audit.entries[0].outcome == "SUCCESS"
+    assert audit.entries[0].result_cnt == 1
+
+
 def test_unauthenticated_is_401(client: TestClient) -> None:
     _override(principal=None, session=_Session(), audit=_AuditService())
     response = client.get(f"{URL}/mine")

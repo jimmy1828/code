@@ -39,6 +39,53 @@ export const CONFIDENCE_TEXT: Record<string, string> = {
   low: '低',
 }
 
+export const GRANT_TYPE_TEXT: Record<number, string> = {
+  1: '跨部门查询',
+  2: '批量导出',
+  3: '短时连续多人查询',
+}
+
+export const GRANT_STATUS_TEXT: Record<number, string> = {
+  1: '待审批',
+  2: '已通过',
+  3: '已驳回',
+}
+
+export const GRANT_STATUS_TAG_TYPE: Record<number, 'success' | 'warning' | 'danger' | 'info'> = {
+  1: 'warning',
+  2: 'success',
+  3: 'danger',
+}
+
+export const BATCH_STATUS_TAG_TYPE: Record<number, 'success' | 'warning' | 'danger' | 'info'> = {
+  1: 'info',
+  2: 'warning',
+  3: 'success',
+  4: 'warning',
+  5: 'success',
+  6: 'danger',
+}
+
+export const QUEUE_STATUS_TEXT: Record<number, string> = {
+  1: '待处理',
+  2: '处理中',
+  3: '已完成',
+  4: '失败',
+}
+
+export const GRANT_APPROVER_ROLES = ['sys_admin', 'security_admin']
+
+export const OPS_READ_ROLES = ['sys_admin', 'security_admin', 'audit_admin']
+
+export const OPS_RETRY_ROLES = ['sys_admin', 'security_admin']
+
 export function labelOf(map: Record<number, string>, value: number): string {
   return map[value] ?? String(value)
+}
+
+export function statusTagType(
+  map: Record<number, 'success' | 'warning' | 'danger' | 'info'>,
+  value: number,
+): 'success' | 'warning' | 'danger' | 'info' {
+  return map[value] ?? 'info'
 }

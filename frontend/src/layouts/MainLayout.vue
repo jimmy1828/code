@@ -3,13 +3,25 @@ import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 
 import { useAuthStore } from '@/stores/auth'
-import { ROLE_TEXT } from '@/utils/enums'
+import { OPS_READ_ROLES, ROLE_TEXT } from '@/utils/enums'
 
 const auth = useAuthStore()
 const route = useRoute()
 
 const activeMenu = computed(() => route.path)
 const roleText = computed(() => (auth.user ? (ROLE_TEXT[auth.user.role] ?? auth.user.role) : ''))
+const menus = computed(() => {
+  const items = [
+    { path: '/access', label: '通行流水查询' },
+    { path: '/persons', label: '人员查询' },
+    { path: '/diagnose', label: '故障归属判定' },
+    { path: '/grants', label: '授权单管理' },
+  ]
+  if (auth.user && OPS_READ_ROLES.includes(auth.user.role)) {
+    items.push({ path: '/ops', label: '接入批次运维' })
+  }
+  return items
+})
 
 function logout(): void {
   // 后端注销是 POST 且 302 到 CAS logout，用表单提交让浏览器自然跟随跳转
@@ -26,9 +38,9 @@ function logout(): void {
     <el-aside width="220px" class="aside">
       <div class="brand">门禁信息管理系统</div>
       <el-menu :default-active="activeMenu" router class="menu">
-        <el-menu-item index="/access">通行流水查询</el-menu-item>
-        <el-menu-item index="/persons">人员查询</el-menu-item>
-        <el-menu-item index="/diagnose">故障归属判定</el-menu-item>
+        <el-menu-item v-for="item in menus" :key="item.path" :index="item.path">
+          {{ item.label }}
+        </el-menu-item>
       </el-menu>
     </el-aside>
     <el-container>
