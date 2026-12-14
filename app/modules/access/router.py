@@ -16,10 +16,10 @@ from app.core.errors import AppError
 from app.core.response import ok
 from app.modules.access.service import (
     DEFAULT_PAGE_SIZE,
-    GLOBAL_ROLES,
     MAX_PAGE_SIZE,
     GrantChecker,
     PersonResolver,
+    needs_name_mask,
     query_by_gate,
     query_by_person,
 )
@@ -89,7 +89,7 @@ def build_router(*, resolve_person: PersonResolver, grant_checker: GrantChecker)
             grant_id=result.grant_id,
         )
         return ok(
-            result.to_dict(mask_name=principal.role not in GLOBAL_ROLES),
+            result.to_dict(mask_name=needs_name_mask(principal)),
             trace_id=_trace_id(request),
         )
 
@@ -134,7 +134,7 @@ def build_router(*, resolve_person: PersonResolver, grant_checker: GrantChecker)
             grant_id=result.grant_id,
         )
         return ok(
-            result.to_dict(mask_name=principal.role not in GLOBAL_ROLES),
+            result.to_dict(mask_name=needs_name_mask(principal)),
             trace_id=_trace_id(request),
         )
 

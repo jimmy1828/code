@@ -94,3 +94,24 @@ def require_audit(
         )
 
     return dependency
+
+
+def recorder_for(
+    principal: Principal,
+    *,
+    action: str,
+    client_ip: str,
+    service: AuditService,
+    purpose: str | None = None,
+) -> AuditRecorder:
+    """登录回调等中间件不注入主体的场景：手工构造记录器，写入失败同样 fail-closed。"""
+    return AuditRecorder(
+        AuditEntry(
+            user_id=principal.user_id,
+            user_role=principal.role,
+            action=action,
+            client_ip=client_ip,
+            purpose=purpose,
+        ),
+        service,
+    )

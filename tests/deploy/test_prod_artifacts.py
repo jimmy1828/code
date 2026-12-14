@@ -234,6 +234,8 @@ def test_runtime_image_is_non_root_and_health_checked() -> None:
     entrypoint = _text(ENTRYPOINT)
     assert "--forwarded-allow-ips" in entrypoint
     assert "GAMS_FORWARDED_ALLOW_IPS" in entrypoint
+    # 访问日志会打印完整请求行（含 keyword 姓名、CAS ticket），必须关闭，由 Nginx 记 $uri
+    assert "--no-access-log" in entrypoint
 
 
 def test_build_context_excludes_secrets_and_artifacts() -> None:

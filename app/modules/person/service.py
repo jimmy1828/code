@@ -35,6 +35,8 @@ from app.modules.person.reconcile import (
 from app.modules.person.transform import transform_persons_csv
 from app.modules.person.validate import PersonRecord, validate_rows
 from app.shared.principal import Principal
+from app.shared.privacy import mask_name_for, masked_name
+from app.shared.roles import GLOBAL_ROLES
 
 MAX_PAGE_SIZE = 50
 DEFAULT_PAGE_SIZE = 20
@@ -57,7 +59,6 @@ _SOURCE_SYSTEM_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,32}$")
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S.%f"
 DATE_FORMAT = "%Y-%m-%d"
 
-GLOBAL_ROLES = frozenset({"sys_admin", "security_admin", "audit_admin"})
 READ_ROLES = frozenset(GLOBAL_ROLES | {"dept_admin", "viewer"})
 # 同意凭证属合规数据，默认仅全局角色 + 部门管理员可见；viewer 不可见。
 # 人脸引用状态定位为人员页状态列，按人员查询权限（READ_ROLES）开放。
@@ -223,7 +224,7 @@ class PersonView:
             "person_id": self.person_id,
             "student_no": self.student_no,
             "staff_no": self.staff_no,
-            "name": _mask(self.name) if mask_name else self.name,
+            "name": masked_name(self.name) if mask_name else self.name,
             "dept_id": self.dept_id,
             "dept_name": self.dept_name,
             "person_type": self.person_type,
@@ -501,12 +502,6 @@ async def get_person_brief(session: AsyncSession, person_id: str) -> PersonBrief
     return PersonBrief(person_id=row[0], name=row[1], dept_id=row[2])
 
 
-def _mask(name: str) -> str:
-    if len(name) <= 1:
-        return name
-    return name[0] + "*" * (len(name) - 1)
-
-
 def _escape_like(value: str) -> str:
     return value.replace("!", "!!").replace("%", "!%").replace("_", "!_")
 
@@ -530,6 +525,11 @@ def _validate_paging(page: int, size: int) -> None:
 def _require_read_role(principal: Principal) -> None:
     if principal.role not in READ_ROLES:
         raise PermissionDeniedError("无权查询人员信息")
+
+
+def name_masker(principal: Principal) -> Callable[[PersonView], bool]:
+    """姓名可见性判定：列表、CSV 导出与详情共用，阈值只在 service 层。"""
+    return lambda view: mask_name_for(principal, view.dept_id)
 
 
 def _view(row: Row[Any]) -> PersonView:

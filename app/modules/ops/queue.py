@@ -72,8 +72,13 @@ class QueueResult:
 
 
 def _brief(exc: Exception) -> str:
-    """异常摘要只保留类型与消息，禁止写入行内容或人员标识。"""
-    return f"{type(exc).__name__}: {exc}"[:ERROR_MAX_LEN]
+    """异常摘要只保留类型。
+
+    驱动异常的消息里常带 `[SQL: ...] [parameters: (...)]`，参数就是通行明细
+    （person_id / gate_id / access_time），落进 last_error 等于把行踪持久化。
+    对外接口也只回 last_error_type，因此消息部分没有保留价值。
+    """
+    return type(exc).__name__[:ERROR_MAX_LEN]
 
 
 async def enqueue(

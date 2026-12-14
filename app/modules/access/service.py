@@ -19,11 +19,12 @@ from app.core.errors import (
     ScopeNotAllowedError,
 )
 from app.shared.principal import Principal
+from app.shared.privacy import mask_name_for, masked_name
+from app.shared.roles import GLOBAL_ROLES
 
 MAX_RANGE_DAYS = 90
 MAX_PAGE_SIZE = 200
 DEFAULT_PAGE_SIZE = 50
-GLOBAL_ROLES = frozenset({"sys_admin", "security_admin", "audit_admin"})
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S.%f"
 
 _RECORD_SELECT = (
@@ -97,7 +98,7 @@ class QueryResult:
         if self.person is not None:
             data["person"] = {
                 "person_id": self.person.person_id,
-                "name": _mask(self.person.name) if mask_name else self.person.name,
+                "name": masked_name(self.person.name) if mask_name else self.person.name,
                 "dept_id": self.person.dept_id,
             }
         if self.gate is not None:
@@ -121,10 +122,9 @@ def scope_from_principal(principal: Principal) -> DataScope:
     )
 
 
-def _mask(name: str) -> str:
-    if len(name) <= 1:
-        return name
-    return name[0] + "*" * (len(name) - 1)
+def needs_name_mask(principal: Principal) -> bool:
+    """流水查询不携带部门上下文，等价于跨部门口径。"""
+    return mask_name_for(principal, None)
 
 
 def _validate_window(start: datetime, end: datetime, page: int, size: int) -> None:

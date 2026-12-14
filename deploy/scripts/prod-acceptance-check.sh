@@ -92,6 +92,15 @@ expect_equal() {
   [[ $actual == "$expected" ]] || fail "$desc 不一致：期望 [$expected]，实际 [$actual]"
 }
 
+expect_secret_equal() {
+  local desc=$1 actual=$2 expected=$3
+  # 口令不得回显：失败时只报长度，避免明文口令落进终端历史与 CI 日志
+  if [[ $actual != "$expected" ]]; then
+    fail "$desc 与 URL 内口令不一致（实际长度 ${#actual}，期望长度 ${#expected}）"
+  fi
+  pass "$desc 与 URL 内口令一致"
+}
+
 expect_denied() {
   local desc=$1
   shift
@@ -167,11 +176,12 @@ set +a
 [[ ${GAMS_CORS_ORIGINS:-} != *"*"* ]] || fail "GAMS_CORS_ORIGINS 禁止包含通配符 *"
 [[ ${GAMS_CAS_SERVICE:-} == https://* ]] || fail "GAMS_CAS_SERVICE 必须使用 https"
 
-expect_equal "主库应用账号口令" "$(url_password "${GAMS_DB_URL}")" "${GAMS_PROD_MAIN_APP_PW:?}"
-expect_equal "主库迁移账号口令" "$(url_password "${GAMS_DB_URL_MIGRATION}")" "${GAMS_PROD_MAIN_DDL_PW:?}"
-expect_equal "审计库只写账号口令" "$(url_password "${GAMS_AUDIT_DB_URL}")" \
+expect_secret_equal "主库应用账号口令" "$(url_password "${GAMS_DB_URL}")" "${GAMS_PROD_MAIN_APP_PW:?}"
+expect_secret_equal "主库迁移账号口令" "$(url_password "${GAMS_DB_URL_MIGRATION}")" \
+  "${GAMS_PROD_MAIN_DDL_PW:?}"
+expect_secret_equal "审计库只写账号口令" "$(url_password "${GAMS_AUDIT_DB_URL}")" \
   "${GAMS_PROD_AUDIT_WRITER_PW:?}"
-expect_equal "Redis 口令" "$(url_password "${GAMS_REDIS_URL}")" "${GAMS_PROD_REDIS_PW:?}"
+expect_secret_equal "Redis 口令" "$(url_password "${GAMS_REDIS_URL}")" "${GAMS_PROD_REDIS_PW:?}"
 AUDIT_READER_PW="${GAMS_PROD_AUDIT_READER_PW:?deploy/.env 缺少 GAMS_PROD_AUDIT_READER_PW}"
 
 compose config -q || fail "compose 编排校验失败"

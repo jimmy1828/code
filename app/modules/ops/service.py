@@ -111,7 +111,8 @@ class RejectedReport:
 def load_report(report_path: Path) -> BatchReport:
     """读取并校验 report.json；未通过校验的批次不允许进入写库环节。"""
     if not report_path.is_file():
-        raise InvalidParamError(f"报告文件不存在：{report_path}")
+        # 不回显绝对路径：错误消息会原样进入响应体，暴露服务器目录结构
+        raise InvalidParamError("批次报告文件缺失或不可读")
     payload: dict[str, Any] = json.loads(report_path.read_text(encoding="utf-8"))
 
     if payload.get("valid") is not True:
@@ -125,7 +126,7 @@ def load_report(report_path: Path) -> BatchReport:
         raise IngestRejectedError("报告缺少干净文件路径")
     clean = Path(clean_path)
     if not clean.is_file():
-        raise IngestRejectedError(f"干净文件不存在：{clean}")
+        raise IngestRejectedError("报告指向的干净文件不存在")
 
     return BatchReport(
         batch_id=str(payload["batch_id"]),

@@ -128,7 +128,7 @@ def test_export_requires_grant_even_for_global_role(client: TestClient) -> None:
         audit=audit,
     )
 
-    response = client.get(EXPORT_URL, params={"dept_id": "D01"})
+    response = client.post(EXPORT_URL, json={"dept_id": "D01"})
 
     assert response.status_code == 403
     assert response.json()["code"] == int(ErrorCode.GRANT_REQUIRED)
@@ -144,7 +144,7 @@ def test_export_returns_csv_with_grant_and_masked_name(client: TestClient) -> No
         audit=audit,
     )
 
-    response = client.get(EXPORT_URL, params={"dept_id": "D01"})
+    response = client.post(EXPORT_URL, json={"dept_id": "D01"})
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/csv")
@@ -166,7 +166,7 @@ def test_export_masks_name_for_cross_dept_admin(client: TestClient) -> None:
         audit=audit,
     )
 
-    response = client.get(EXPORT_URL, params={"dept_id": "D01"})
+    response = client.post(EXPORT_URL, json={"dept_id": "D01"})
 
     assert response.status_code == 200
     assert _rows(response)[1][3] == "张*"
@@ -180,7 +180,7 @@ def test_export_neutralizes_formula_injection(client: TestClient) -> None:
         audit=audit,
     )
 
-    response = client.get(EXPORT_URL, params={"dept_id": "D01"})
+    response = client.post(EXPORT_URL, json={"dept_id": "D01"})
 
     assert response.status_code == 200
     assert _rows(response)[2][3].startswith("'=")
@@ -194,7 +194,7 @@ def test_export_row_limit_from_grant_is_422(client: TestClient) -> None:
         audit=audit,
     )
 
-    response = client.get(EXPORT_URL, params={"dept_id": "D01"})
+    response = client.post(EXPORT_URL, json={"dept_id": "D01"})
 
     assert response.status_code == 422
     assert response.json()["code"] == int(ErrorCode.RESULT_TOO_LARGE)
@@ -209,7 +209,7 @@ def test_export_viewer_is_forbidden_before_db(client: TestClient) -> None:
         audit=audit,
     )
 
-    response = client.get(EXPORT_URL, params={"dept_id": "D01"})
+    response = client.post(EXPORT_URL, json={"dept_id": "D01"})
 
     assert response.status_code == 403
     assert response.json()["code"] == int(ErrorCode.PERMISSION_DENIED)
@@ -223,7 +223,7 @@ def test_export_audit_failure_blocks_file(client: TestClient) -> None:
         audit=_AuditService(fail=True),
     )
 
-    response = client.get(EXPORT_URL, params={"dept_id": "D01"})
+    response = client.post(EXPORT_URL, json={"dept_id": "D01"})
 
     assert response.status_code == 503
     assert response.json()["code"] == int(ErrorCode.AUDIT_UNAVAILABLE)
@@ -238,7 +238,7 @@ def test_export_invalid_dept_id_is_400(client: TestClient) -> None:
         audit=audit,
     )
 
-    response = client.get(EXPORT_URL, params={"dept_id": 'D01"\r\nX'})
+    response = client.post(EXPORT_URL, json={"dept_id": 'D01"\r\nX'})
 
     assert response.status_code == 400
     assert response.json()["code"] == int(ErrorCode.INVALID_PARAM)
@@ -253,7 +253,7 @@ def test_export_short_keyword_is_400(client: TestClient) -> None:
         audit=audit,
     )
 
-    response = client.get(EXPORT_URL, params={"dept_id": "D01", "keyword": "张"})
+    response = client.post(EXPORT_URL, json={"dept_id": "D01", "keyword": "张"})
 
     assert response.status_code == 400
     assert response.json()["code"] == int(ErrorCode.INVALID_PARAM)

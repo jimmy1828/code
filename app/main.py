@@ -15,8 +15,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.audit.deps import get_audit_service, recorder_for, require_audit
 from app.auth.middleware import SessionMiddleware
-from app.auth.router import router as auth_router
+from app.auth.router import build_router as build_auth_router
 from app.auth.session import SessionStore, build_redis_store
 from app.core.config import get_settings
 from app.core.errors import AppError
@@ -190,7 +191,14 @@ def create_app(session_store: SessionStore | None = None) -> FastAPI:
     # 会话中间件后注册 → 先执行：先解析主体，再进入路由依赖
     app.add_middleware(SessionMiddleware, store=store, cookie_name=settings.session_cookie_name)
 
-    app.include_router(auth_router)
+    # 审计能力在此注入，避免 app.auth 直接依赖 app.audit（分层契约）
+    app.include_router(
+        build_auth_router(
+            audit_guard=require_audit("QUERY", purpose="TRACE"),
+            audit_service_dep=get_audit_service,
+            audit_recorder_factory=recorder_for,
+        )
+    )
     app.include_router(admin_router)
     app.include_router(ops_router)
     app.include_router(

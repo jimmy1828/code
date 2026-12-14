@@ -288,3 +288,12 @@ async def test_latest_status_none_when_absent() -> None:
 async def test_latest_status_returns_existing_status() -> None:
     state = _state(latest=[(3, STATUS_FAILED)])
     assert await latest_status("batch-x", session_factory=_factory(state)) == STATUS_FAILED
+
+
+def test_exception_brief_keeps_only_type() -> None:
+    """异常摘要只保留类型：驱动异常的 parameters 里就是通行明细，禁止落库。"""
+    exc = RuntimeError(
+        "INSERT INTO access_records failed "
+        "[parameters: ('p-0001', 3, '2026-12-14 08:00:00', 'IN')]"
+    )
+    assert queue_module._brief(exc) == "RuntimeError"

@@ -9,9 +9,6 @@ export interface PersonQuery {
 }
 
 export function searchPersons(query: PersonQuery): Promise<PersonPage> {
-  return http.get<PersonPage>('/api/v1/person/persons', {
-    keyword: query.keyword,
-    page: query.page,
-    size: query.size,
-  })
+  // 关键词走请求体，避免姓名等敏感条件进入 URL 与访问日志
+  return http.post<PersonPage>('/api/v1/person/persons/query', query)
 }

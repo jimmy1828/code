@@ -10,6 +10,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, Path, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.deps import AuditRecorder, require_audit
@@ -20,7 +21,7 @@ from app.core.response import ok
 from app.modules.person.import_csv import MAX_IMPORT_BYTES
 from app.modules.person.service import (
     DEFAULT_PAGE_SIZE,
-    GLOBAL_ROLES,
+    MAX_KEYWORD_LEN,
     MAX_PAGE_SIZE,
     ExportGrantChecker,
     GrantChecker,
@@ -31,6 +32,7 @@ from app.modules.person.service import (
     get_person_detail,
     import_persons,
     list_consents,
+    name_masker,
     preview_person_cleaning,
     reconcile_persons,
     search_persons,
@@ -54,6 +56,21 @@ EXPORT_COLUMNS = (
 )
 
 
+class PersonQueryRequest(BaseModel):
+    """人员检索入参：关键词走请求体，姓名不进 URL、访问日志与浏览器历史。"""
+
+    keyword: str = Field(default="", max_length=MAX_KEYWORD_LEN)
+    page: int = Field(default=1, ge=1)
+    size: int = Field(default=DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE)
+
+
+class PersonExportRequest(BaseModel):
+    """批量导出入参：同样走请求体，避免导出条件出现在 URL 中。"""
+
+    dept_id: str = Field(min_length=1, max_length=32)
+    keyword: str | None = Field(default=None, max_length=MAX_KEYWORD_LEN)
+
+
 def _trace_id(request: Request) -> str | None:
     value = getattr(request.state, "trace_id", None)
     return str(value) if value is not None else None
@@ -62,16 +79,6 @@ def _trace_id(request: Request) -> str | None:
 def _condition(**fields: object) -> str:
     """审计条件只记录查询参数，不记录返回内容。"""
     return ";".join(f"{key}={value}" for key, value in fields.items())
-
-
-def _name_masker(principal: Principal) -> Callable[[PersonView], bool]:
-    """姓名可见性：全局角色可见全名；部门管理员本部门全名、跨部门脱敏；其余一律脱敏。"""
-    if principal.role in GLOBAL_ROLES:
-        return lambda _view: False
-    if principal.role == "dept_admin":
-        own = frozenset(principal.dept_ids)
-        return lambda view: view.dept_id not in own
-    return lambda _view: True
 
 
 def _csv_safe(value: object) -> str:
@@ -98,16 +105,15 @@ def build_router(
 ) -> APIRouter:
     router = APIRouter(prefix="/api/v1/person", tags=["person"])
 
-    @router.get("/persons")
+    @router.post("/persons/query")
     async def list_persons(
         request: Request,
+        payload: PersonQueryRequest,
         principal: Annotated[Principal, Depends(get_current_principal)],
         audit: Annotated[AuditRecorder, Depends(require_audit("QUERY", purpose="TRACE"))],
         session: Annotated[AsyncSession, Depends(get_session)],
-        keyword: Annotated[str, Query(description="姓名/学号/工号/卡号，至少 2 个字符")] = "",
-        page: Annotated[int, Query(ge=1)] = 1,
-        size: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = DEFAULT_PAGE_SIZE,
     ) -> dict[str, Any]:
+        keyword, page, size = payload.keyword, payload.page, payload.size
         condition = _condition(keyword=keyword.strip(), page=page, size=size)
         try:
             result = await search_persons(
@@ -128,19 +134,19 @@ def build_router(
             grant_id=result.grant_id,
         )
         return ok(
-            result.to_dict(mask_name=_name_masker(principal)),
+            result.to_dict(mask_name=name_masker(principal)),
             trace_id=_trace_id(request),
         )
 
-    @router.get("/persons/export")
+    @router.post("/persons/export")
     async def export_person_csv(
         request: Request,
+        payload: PersonExportRequest,
         principal: Annotated[Principal, Depends(get_current_principal)],
         audit: Annotated[AuditRecorder, Depends(require_audit("EXPORT", purpose="TRACE"))],
         session: Annotated[AsyncSession, Depends(get_session)],
-        dept_id: Annotated[str, Query(min_length=1, max_length=32, description="导出部门编码")],
-        keyword: Annotated[str | None, Query(description="可选关键词，至少 2 个字符")] = None,
     ) -> StreamingResponse:
+        dept_id, keyword = payload.dept_id, payload.keyword
         condition = _condition(dept_id=dept_id.strip(), keyword=(keyword or "").strip())
         try:
             result = await export_persons(
@@ -153,7 +159,7 @@ def build_router(
         except AppError:
             await audit.record(result_cnt=0, query_cond=condition)
             raise
-        payload = _build_csv(result.items, _name_masker(principal))
+        csv_bytes = _build_csv(result.items, name_masker(principal))
         # 先成功写审计再吐数据：审计失败直接 503，文件不会生成
         await audit.record(
             result_cnt=len(result.items),
@@ -162,7 +168,7 @@ def build_router(
         )
         filename = f"persons_{result.dept_id}_{now_local():%Y%m%d%H%M%S}.csv"
         return StreamingResponse(
-            iter([payload]),
+            iter([csv_bytes]),
             media_type="text/csv; charset=utf-8",
             headers={
                 "Content-Disposition": f'attachment; filename="{filename}"',
@@ -309,7 +315,7 @@ def build_router(
             query_cond=condition,
             grant_id=result.grant_id,
         )
-        mask = _name_masker(principal)
+        mask = name_masker(principal)
         return ok(
             result.person.to_dict(mask_name=mask(result.person)),
             trace_id=_trace_id(request),

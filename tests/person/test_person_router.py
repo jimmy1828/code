@@ -13,7 +13,7 @@ from app.core.errors import ErrorCode
 from app.main import app
 from app.shared.principal import Principal
 
-LIST_URL = "/api/v1/person/persons"
+LIST_URL = "/api/v1/person/persons/query"
 DETAIL_URL = "/api/v1/person/persons/P001"
 
 ROW_A = (
@@ -128,7 +128,7 @@ def test_global_roles_see_full_name(client: TestClient, role: str) -> None:
     audit = _AuditService()
     _override(principal=Principal("u1", role), session=_Session(), audit=audit)
 
-    response = client.get(LIST_URL, params={"keyword": "张三"})
+    response = client.post(LIST_URL, json={"keyword": "张三"})
 
     assert response.status_code == 200
     data = response.json()["data"]
@@ -147,7 +147,7 @@ def test_viewer_sees_masked_name_in_own_dept(client: TestClient) -> None:
         audit=_AuditService(),
     )
 
-    response = client.get(LIST_URL, params={"keyword": "张三"})
+    response = client.post(LIST_URL, json={"keyword": "张三"})
 
     assert response.status_code == 200
     assert response.json()["data"]["items"][0]["name"] == "张*"
@@ -161,7 +161,7 @@ def test_dept_admin_sees_full_name_in_own_dept(client: TestClient) -> None:
         audit=_AuditService(),
     )
 
-    response = client.get(LIST_URL, params={"keyword": "张三"})
+    response = client.post(LIST_URL, json={"keyword": "张三"})
 
     assert response.status_code == 200
     assert response.json()["data"]["items"][0]["name"] == "张三"
@@ -175,7 +175,7 @@ def test_dept_admin_cross_dept_grant_masks_outside_dept(client: TestClient) -> N
         audit=_AuditService(),
     )
 
-    response = client.get(LIST_URL, params={"keyword": "张三"})
+    response = client.post(LIST_URL, json={"keyword": "张三"})
 
     assert response.status_code == 200
     items = response.json()["data"]["items"]
@@ -194,7 +194,10 @@ def test_unreadable_roles_forbidden(client: TestClient, role: str, url: str) -> 
         audit=audit,
     )
 
-    response = client.get(url, params={"keyword": "张三"} if url == LIST_URL else None)
+    if url == LIST_URL:
+        response = client.post(url, json={"keyword": "张三"})
+    else:
+        response = client.get(url)
 
     assert response.status_code == 403
     assert response.json()["code"] == int(ErrorCode.PERMISSION_DENIED)
@@ -211,7 +214,7 @@ def test_dept_admin_scoped_to_own_dept(client: TestClient) -> None:
         audit=audit,
     )
 
-    response = client.get(LIST_URL, params={"keyword": "张三"})
+    response = client.post(LIST_URL, json={"keyword": "张三"})
 
     assert response.status_code == 200
     assert response.json()["data"]["total"] == 1
@@ -226,7 +229,7 @@ def test_cross_dept_without_grant_is_403(client: TestClient) -> None:
         audit=audit,
     )
 
-    response = client.get(LIST_URL, params={"keyword": "张三"})
+    response = client.post(LIST_URL, json={"keyword": "张三"})
 
     assert response.status_code == 403
     assert response.json()["code"] == int(ErrorCode.SCOPE_NOT_ALLOWED)
@@ -241,7 +244,7 @@ def test_cross_dept_with_grant_returns_grant_id(client: TestClient) -> None:
         audit=audit,
     )
 
-    response = client.get(LIST_URL, params={"keyword": "张三"})
+    response = client.post(LIST_URL, json={"keyword": "张三"})
 
     assert response.status_code == 200
     assert response.json()["data"]["grant_id"] == 88
@@ -298,7 +301,7 @@ def test_keyword_too_short_is_400(client: TestClient, keyword: str) -> None:
     audit = _AuditService()
     _override(principal=Principal("u1", "sys_admin"), session=_Session(), audit=audit)
 
-    response = client.get(LIST_URL, params={"keyword": keyword})
+    response = client.post(LIST_URL, json={"keyword": keyword})
 
     assert response.status_code == 400
     assert response.json()["code"] == int(ErrorCode.INVALID_PARAM)
@@ -308,7 +311,7 @@ def test_keyword_too_short_is_400(client: TestClient, keyword: str) -> None:
 def test_page_size_over_limit_is_422(client: TestClient) -> None:
     _override(principal=Principal("u1", "sys_admin"), session=_Session(), audit=_AuditService())
 
-    response = client.get(LIST_URL, params={"keyword": "张三", "size": 51})
+    response = client.post(LIST_URL, json={"keyword": "张三", "size": 51})
 
     assert response.status_code == 422
 
@@ -318,7 +321,7 @@ def test_like_wildcards_are_escaped(client: TestClient) -> None:
     session = _Session(rows=[])
     _override(principal=Principal("u1", "sys_admin"), session=session, audit=_AuditService())
 
-    response = client.get(LIST_URL, params={"keyword": "%%"})
+    response = client.post(LIST_URL, json={"keyword": "%%"})
 
     assert response.status_code == 200
     patterns = [params.get("pattern") for params in session.params]
@@ -329,7 +332,7 @@ def test_like_wildcards_are_escaped(client: TestClient) -> None:
 def test_response_has_no_sensitive_fields(client: TestClient) -> None:
     _override(principal=Principal("u1", "sys_admin"), session=_Session(), audit=_AuditService())
 
-    raw = client.get(LIST_URL, params={"keyword": "张三"}).text
+    raw = client.post(LIST_URL, json={"keyword": "张三"}).text
 
     assert "cert_hash" not in raw
     assert "feature_ref" not in raw
@@ -342,7 +345,7 @@ def test_audit_failure_blocks_data(client: TestClient) -> None:
         audit=_AuditService(fail=True),
     )
 
-    response = client.get(LIST_URL, params={"keyword": "张三"})
+    response = client.post(LIST_URL, json={"keyword": "张三"})
 
     assert response.status_code == 503
     assert response.json()["code"] == int(ErrorCode.AUDIT_UNAVAILABLE)
@@ -352,7 +355,7 @@ def test_audit_failure_blocks_data(client: TestClient) -> None:
 def test_missing_principal_is_401(client: TestClient) -> None:
     _override(principal=None, session=_Session(), audit=_AuditService())
 
-    response = client.get(LIST_URL, params={"keyword": "张三"})
+    response = client.post(LIST_URL, json={"keyword": "张三"})
 
     assert response.status_code == 401
     assert response.json()["code"] == int(ErrorCode.NOT_AUTHENTICATED)

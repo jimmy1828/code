@@ -4,20 +4,47 @@
 """
 
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
+from app.audit.deps import get_audit_service
 from app.auth.cas import CasIdentity
 from app.auth.session import MemorySessionStore
 from app.main import create_app
 from app.shared.principal import Principal
 
 
+class _AuditService:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+        self.entries: list[Any] = []
+
+    async def write(self, entry: Any) -> None:
+        if self.fail:
+            raise RuntimeError("audit db down")
+        self.entries.append(entry)
+
+
 @pytest.fixture()
-def client() -> Iterator[TestClient]:
+def audit() -> _AuditService:
+    return _AuditService()
+
+
+@pytest.fixture()
+def client(audit: _AuditService) -> Iterator[TestClient]:
     app = create_app(session_store=MemorySessionStore())
+    app.dependency_overrides[get_audit_service] = lambda: audit
     yield TestClient(app)
+    app.dependency_overrides.clear()
+
+
+def _with_identity(monkeypatch: pytest.MonkeyPatch, identity: CasIdentity | None) -> None:
+    async def fake_validate(ticket: str) -> CasIdentity | None:
+        return identity
+
+    monkeypatch.setattr("app.auth.router.validate_ticket", fake_validate)
 
 
 def test_login_redirects_to_cas(client: TestClient) -> None:
@@ -28,7 +55,7 @@ def test_login_redirects_to_cas(client: TestClient) -> None:
 
 
 def test_callback_sets_session_and_me_works(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, audit: _AuditService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def fake_validate(ticket: str) -> CasIdentity | None:
         assert ticket == "ST-1"
@@ -42,6 +69,10 @@ def test_callback_sets_session_and_me_works(
     assert data["user_id"] == "u1"
     assert data["role"] == "dept_admin"
     assert data["dept_ids"] == ["D01"]
+    # JSON 回调下发主体信息前必须先写审计
+    assert audit.entries[0].action == "QUERY"
+    assert audit.entries[0].target_id == "u1"
+    assert audit.entries[0].result_cnt == 1
 
     cookie = response.cookies.get("gams_session")
     assert cookie
@@ -53,6 +84,7 @@ def test_callback_sets_session_and_me_works(
     me = client.get("/auth/me")
     assert me.status_code == 200
     assert me.json()["data"]["building_ids"] == ["B01"]
+    assert audit.entries[-1].query_cond == "endpoint=/auth/me"
 
 
 def test_callback_redirects_browser_to_home(
@@ -123,3 +155,31 @@ def test_store_failure_degrades_to_anonymous() -> None:
     client = TestClient(create_app(session_store=BrokenStore()), cookies={"gams_session": "x"})
     response = client.get("/auth/me")
     assert response.status_code == 401
+
+
+def test_json_callback_audit_failure_issues_no_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """审计不可用时不允许下发会话，避免出现「无痕登录」。"""
+    app = create_app(session_store=MemorySessionStore())
+    app.dependency_overrides[get_audit_service] = lambda: _AuditService(fail=True)
+    _with_identity(monkeypatch, CasIdentity("u3", {"role": "viewer"}))
+    client = TestClient(app)
+
+    response = client.get("/auth/cas/callback", params={"ticket": "ST-3", "format": "json"})
+
+    assert response.status_code == 503
+    assert "gams_session" not in response.cookies
+
+
+def test_me_audit_failure_blocks_principal(
+    client: TestClient, audit: _AuditService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _with_identity(monkeypatch, CasIdentity("u4", {"role": "viewer"}))
+    client.get("/auth/cas/callback", params={"ticket": "ST-4"})
+    audit.fail = True
+
+    response = client.get("/auth/me")
+
+    assert response.status_code == 503
+    assert response.json()["data"] is None

@@ -16,9 +16,13 @@ case "$GAMS_FORWARDED_ALLOW_IPS" in
     ;;
 esac
 
+# --no-access-log：uvicorn 默认访问日志会打印完整请求行（含 query string），
+# 而人员检索的 keyword 可能是姓名/学号，CAS 回跳带 ticket，属红线 7 禁止的输出面。
+# 访问日志由 Nginx 承担，且只记 $request_method + $uri（不含 query）。
 exec uvicorn app.main:app \
   --host 0.0.0.0 \
   --port 8000 \
   --proxy-headers \
   --forwarded-allow-ips "$GAMS_FORWARDED_ALLOW_IPS" \
-  --no-server-header
+  --no-server-header \
+  --no-access-log

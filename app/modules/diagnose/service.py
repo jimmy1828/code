@@ -27,10 +27,10 @@ from app.modules.diagnose.rules import (
     evaluate,
 )
 from app.shared.principal import Principal
+from app.shared.roles import GLOBAL_ROLES
 
 MAX_RANGE_DAYS = 90
 
-GLOBAL_ROLES = frozenset({"sys_admin", "security_admin", "audit_admin"})
 DIAGNOSE_ROLES = frozenset(GLOBAL_ROLES | {"dept_admin", "building_admin", "viewer"})
 
 GateReader = Callable[[AsyncSession, str], Awaitable[GateEvidence | None]]
