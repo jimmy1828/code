@@ -22,11 +22,19 @@ x-app: &app
   networks:
     - gams-internal
 
+# 统一日志轮转：审计与通行流水访问量大，禁止让 json-file 无限增长写满磁盘
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   app:
     <<: *app
     container_name: gams-app
     restart: unless-stopped
+    logging: *logging
     # 受信反代来源固定为 nginx 在本编排网络中的地址，禁止使用 *
     environment:
       GAMS_FORWARDED_ALLOW_IPS: "10.77.0.10"
@@ -62,6 +70,7 @@ services:
     container_name: gams-migrate
     env_file: .env
     restart: "no"
+    logging: *logging
     security_opt:
       - no-new-privileges:true
     networks:
@@ -80,6 +89,9 @@ services:
     image: gams-web:0.1.0
     container_name: gams-nginx
     restart: unless-stopped
+    logging: *logging
+    security_opt:
+      - no-new-privileges:true
     networks:
       gams-internal:
         ipv4_address: 10.77.0.10
@@ -98,6 +110,9 @@ services:
     image: mysql:8.0.36
     container_name: gams-mysql-main
     restart: unless-stopped
+    logging: *logging
+    security_opt:
+      - no-new-privileges:true
     networks:
       - gams-internal
     command:
@@ -127,6 +142,9 @@ services:
     image: mysql:8.0.36
     container_name: gams-mysql-audit
     restart: unless-stopped
+    logging: *logging
+    security_opt:
+      - no-new-privileges:true
     networks:
       - gams-internal
     command:
@@ -155,6 +173,9 @@ services:
     image: redis:7.2
     container_name: gams-redis
     restart: unless-stopped
+    logging: *logging
+    security_opt:
+      - no-new-privileges:true
     networks:
       - gams-internal
     environment:
