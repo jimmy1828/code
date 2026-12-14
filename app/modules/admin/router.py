@@ -19,9 +19,12 @@ from app.modules.admin.service import (
     MAX_PAGE_SIZE,
     apply_grant,
     approve_grant,
+    extend_grant,
+    get_grant,
     list_my_grants,
     list_pending_grants,
     reject_grant,
+    revoke_grant,
 )
 from app.shared.principal import Principal
 from app.shared.time import LOCAL_TZ
@@ -42,6 +45,14 @@ class GrantDecisionIn(BaseModel):
 
 class GrantRejectIn(BaseModel):
     note: str = Field(min_length=1, max_length=255, description="拒绝原因，必填")
+
+
+class GrantRevokeIn(BaseModel):
+    reason: str = Field(min_length=1, max_length=255, description="撤销原因，必填")
+
+
+class GrantExtendIn(BaseModel):
+    valid_to: datetime = Field(description="延期后的截止时间，Asia/Shanghai")
 
 
 def _local(value: datetime) -> datetime:
@@ -157,3 +168,53 @@ async def pending_grants(
         size=size,
     )
     return ok(result.to_dict(), trace_id=_trace_id(request))
+
+
+@router.get("/{grant_id}")
+async def grant_detail(
+    request: Request,
+    grant_id: Annotated[int, Path(ge=1)],
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    audit: Annotated[AuditRecorder, Depends(require_audit("QUERY"))],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    view = await get_grant(session, principal=principal, audit=audit, grant_id=grant_id)
+    return ok(view.to_dict(), trace_id=_trace_id(request))
+
+
+@router.post("/{grant_id}/revoke")
+async def revoke(
+    request: Request,
+    grant_id: Annotated[int, Path(ge=1)],
+    payload: GrantRevokeIn,
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    audit: Annotated[AuditRecorder, Depends(require_audit("GRANT_REVOKE"))],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    view = await revoke_grant(
+        session,
+        principal=principal,
+        audit=audit,
+        grant_id=grant_id,
+        reason=payload.reason,
+    )
+    return ok(view.to_dict(), trace_id=_trace_id(request))
+
+
+@router.post("/{grant_id}/extend")
+async def extend(
+    request: Request,
+    grant_id: Annotated[int, Path(ge=1)],
+    payload: GrantExtendIn,
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    audit: Annotated[AuditRecorder, Depends(require_audit("GRANT_EXTEND"))],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    view = await extend_grant(
+        session,
+        principal=principal,
+        audit=audit,
+        grant_id=grant_id,
+        valid_to=_local(payload.valid_to),
+    )
+    return ok(view.to_dict(), trace_id=_trace_id(request))

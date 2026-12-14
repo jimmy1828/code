@@ -1,7 +1,16 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 
-import { approveGrant, createGrant, listMyGrants, listPendingGrants, rejectGrant } from '@/api/grants'
+import {
+  approveGrant,
+  createGrant,
+  extendGrant,
+  getGrant,
+  listMyGrants,
+  listPendingGrants,
+  rejectGrant,
+  revokeGrant,
+} from '@/api/grants'
 import { errorMessage } from '@/api/http'
 import { useAuthStore } from '@/stores/auth'
 import type { GrantItem, GrantPage } from '@/types'
@@ -205,6 +214,105 @@ onMounted(() => {
   void loadMine()
   void loadPending()
 })
+
+// ---- 详情 / 撤销 / 延期 ----
+const detailVisible = ref(false)
+const detailLoading = ref(false)
+const detail = ref<GrantItem | null>(null)
+const lookupId = ref<number | undefined>(undefined)
+
+async function openDetail(grantId: number): Promise<void> {
+  detailLoading.value = true
+  try {
+    detail.value = await getGrant(grantId)
+    detailVisible.value = true
+  } catch (error) {
+    ElMessage.error(errorMessage(error))
+  } finally {
+    detailLoading.value = false
+  }
+}
+
+function lookup(): void {
+  if (!lookupId.value) {
+    ElMessage.warning('请输入授权单编号')
+    return
+  }
+  void openDetail(lookupId.value)
+}
+
+const canRevoke = computed(() => {
+  const row = detail.value
+  if (!row || row.status !== 2 || !auth.user) {
+    return false
+  }
+  return row.applicant_id === auth.user.user_id || isApprover.value
+})
+const canExtend = computed(() => isApprover.value && detail.value?.status === 2)
+
+const revokeVisible = ref(false)
+const revoking = ref(false)
+const revokeReason = ref('')
+
+function openRevoke(): void {
+  revokeReason.value = ''
+  revokeVisible.value = true
+}
+
+async function submitRevoke(): Promise<void> {
+  const row = detail.value
+  if (!row) {
+    return
+  }
+  const reason = revokeReason.value.trim()
+  if (!reason) {
+    ElMessage.warning('请填写撤销原因')
+    return
+  }
+  revoking.value = true
+  try {
+    detail.value = await revokeGrant(row.grant_id, reason)
+    ElMessage.success(`授权单 #${row.grant_id} 已撤销`)
+    revokeVisible.value = false
+    await loadMine(false)
+  } catch (error) {
+    ElMessage.error(errorMessage(error))
+  } finally {
+    revoking.value = false
+  }
+}
+
+const extendVisible = ref(false)
+const extending = ref(false)
+const extendTo = ref<string | null>(null)
+
+function openExtend(): void {
+  const current = detail.value?.valid_to
+  extendTo.value = current ? current.replace(' ', 'T') : null
+  extendVisible.value = true
+}
+
+async function submitExtend(): Promise<void> {
+  const row = detail.value
+  if (!row) {
+    return
+  }
+  if (!extendTo.value) {
+    ElMessage.warning('请选择延期后的截止时间')
+    return
+  }
+  extending.value = true
+  try {
+    detail.value = await extendGrant(row.grant_id, extendTo.value)
+    ElMessage.success(`授权单 #${row.grant_id} 已延期`)
+    extendVisible.value = false
+    await loadMine(false)
+  } catch (error) {
+    ElMessage.error(errorMessage(error))
+  } finally {
+    extending.value = false
+  }
+}
 </script>
 
 <template>
@@ -222,8 +330,17 @@ onMounted(() => {
           <el-option :value="1" :label="GRANT_STATUS_TEXT[1]" />
           <el-option :value="2" :label="GRANT_STATUS_TEXT[2]" />
           <el-option :value="3" :label="GRANT_STATUS_TEXT[3]" />
+          <el-option :value="6" :label="GRANT_STATUS_TEXT[6]" />
         </el-select>
         <el-button type="primary" @click="openApply">申请授权单</el-button>
+        <el-input-number
+          v-model="lookupId"
+          :min="1"
+          :controls="false"
+          placeholder="授权单编号"
+          style="width: 130px"
+        />
+        <el-button :loading="detailLoading" @click="lookup">按编号查看</el-button>
       </div>
       <p class="muted">
         跨部门查询、批量导出、短时连续多人查询均需先取得有效授权单，审批通过后按授权范围放行。
@@ -270,6 +387,13 @@ onMounted(() => {
           <template #default="{ row }">{{ row.decision_note ?? '—' }}</template>
         </el-table-column>
         <el-table-column prop="created_at" label="提交时间" min-width="170" />
+        <el-table-column label="操作" width="90" fixed="right">
+          <template #default="{ row }">
+            <el-button size="small" link type="primary" @click="openDetail(row.grant_id)">
+              详情
+            </el-button>
+          </template>
+        </el-table-column>
       </el-table>
 
       <el-pagination
@@ -422,6 +546,88 @@ onMounted(() => {
         >
           确认{{ decision.action === 'approve' ? '通过' : '驳回' }}
         </el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="detailVisible" title="授权单详情" width="640px">
+      <el-descriptions v-if="detail" :column="2" border size="small">
+        <el-descriptions-item label="编号">{{ detail.grant_id }}</el-descriptions-item>
+        <el-descriptions-item label="状态">
+          <el-tag :type="statusTagType(GRANT_STATUS_TAG_TYPE, detail.status)" size="small">
+            {{ labelOf(GRANT_STATUS_TEXT, detail.status) }}
+          </el-tag>
+        </el-descriptions-item>
+        <el-descriptions-item label="类型">
+          {{ labelOf(GRANT_TYPE_TEXT, detail.grant_type) }}
+        </el-descriptions-item>
+        <el-descriptions-item label="申请人">{{ detail.applicant_id }}</el-descriptions-item>
+        <el-descriptions-item label="审批人">{{ detail.approver_id ?? '—' }}</el-descriptions-item>
+        <el-descriptions-item label="条数上限">{{ detail.max_rows ?? '—' }}</el-descriptions-item>
+        <el-descriptions-item label="授权范围" :span="2">
+          <el-tag
+            v-for="dept in detail.scope_dept"
+            :key="dept"
+            size="small"
+            effect="plain"
+            class="dept-tag"
+          >
+            {{ dept }}
+          </el-tag>
+        </el-descriptions-item>
+        <el-descriptions-item label="生效时间" :span="2">
+          {{ detail.valid_from }} ~ {{ detail.valid_to }}
+        </el-descriptions-item>
+        <el-descriptions-item label="用途">{{ detail.purpose ?? '—' }}</el-descriptions-item>
+        <el-descriptions-item label="提交时间">{{ detail.created_at }}</el-descriptions-item>
+        <el-descriptions-item label="审批时间">{{ detail.decided_at ?? '—' }}</el-descriptions-item>
+        <el-descriptions-item label="审批意见">
+          {{ detail.decision_note ?? '—' }}
+        </el-descriptions-item>
+        <el-descriptions-item label="撤销时间">{{ detail.revoked_at ?? '—' }}</el-descriptions-item>
+        <el-descriptions-item label="撤销人">{{ detail.revoked_by ?? '—' }}</el-descriptions-item>
+        <el-descriptions-item label="撤销原因" :span="2">
+          {{ detail.revoke_reason ?? '—' }}
+        </el-descriptions-item>
+      </el-descriptions>
+      <template #footer>
+        <el-button @click="detailVisible = false">关闭</el-button>
+        <el-button v-if="canExtend" type="warning" @click="openExtend">延期</el-button>
+        <el-button v-if="canRevoke" type="danger" @click="openRevoke">撤销</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="revokeVisible" title="撤销授权单" width="480px">
+      <p class="muted">
+        撤销后授权单立即失效，且不可恢复；操作会写入审计（fail-closed）。
+      </p>
+      <el-input
+        v-model="revokeReason"
+        type="textarea"
+        :rows="3"
+        maxlength="255"
+        show-word-limit
+        placeholder="请填写撤销原因（必填）"
+      />
+      <template #footer>
+        <el-button @click="revokeVisible = false">取消</el-button>
+        <el-button type="danger" :loading="revoking" @click="submitRevoke">确认撤销</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="extendVisible" title="延期授权单" width="480px">
+      <p class="muted">
+        延期只能延后不能缩短，延长后总有效期仍不得超过 {{ MAX_VALID_DAYS }} 天。
+      </p>
+      <el-date-picker
+        v-model="extendTo"
+        type="datetime"
+        value-format="YYYY-MM-DDTHH:mm:ss"
+        placeholder="延期后的截止时间"
+        style="width: 100%"
+      />
+      <template #footer>
+        <el-button @click="extendVisible = false">取消</el-button>
+        <el-button type="warning" :loading="extending" @click="submitExtend">确认延期</el-button>
       </template>
     </el-dialog>
   </div>

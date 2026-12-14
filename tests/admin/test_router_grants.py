@@ -50,6 +50,9 @@ def _row(*, status: int = 1, applicant_id: str = "u1") -> tuple[object, ...]:
         NOW,
         None,
         None,
+        None,
+        None,
+        None,
     )
 
 
@@ -310,3 +313,86 @@ def test_unauthenticated_is_401(client: TestClient) -> None:
     response = client.get(f"{URL}/mine")
 
     assert response.status_code == 401
+
+
+def test_detail_returns_grant_after_audit(client: TestClient) -> None:
+    audit = _AuditService()
+    _override(
+        principal=Principal("u1", "dept_admin"),
+        session=_Session(row=_row()),
+        audit=audit,
+    )
+    response = client.get(f"{URL}/1")
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["grant_id"] == 1
+    assert data["revoke_reason"] is None
+    assert audit.entries[0].action == "QUERY"
+    assert audit.entries[0].outcome == "SUCCESS"
+
+
+def test_detail_denies_stranger(client: TestClient) -> None:
+    audit = _AuditService()
+    _override(
+        principal=Principal("u1", "dept_admin"),
+        session=_Session(row=_row(applicant_id="u2")),
+        audit=audit,
+    )
+    response = client.get(f"{URL}/1")
+
+    assert response.status_code == 403
+    assert audit.entries == []
+
+
+def test_revoke_success_audits(client: TestClient) -> None:
+    audit = _AuditService()
+    _override(
+        principal=Principal("u1", "dept_admin"),
+        session=_Session(row=_row(status=2)),
+        audit=audit,
+    )
+    response = client.post(f"{URL}/1/revoke", json={"reason": "不再需要"})
+
+    assert response.status_code == 200
+    assert audit.entries[0].action == "GRANT_REVOKE"
+    assert [entry.outcome for entry in audit.entries] == ["ATTEMPT", "SUCCESS"]
+    assert audit.entries[0].grant_id == 1
+
+
+def test_revoke_requires_reason(client: TestClient) -> None:
+    _override(
+        principal=Principal("u1", "dept_admin"),
+        session=_Session(row=_row(status=2)),
+        audit=_AuditService(),
+    )
+    response = client.post(f"{URL}/1/revoke", json={})
+
+    assert response.status_code == 422
+
+
+def test_extend_requires_approver_role(client: TestClient) -> None:
+    audit = _AuditService()
+    _override(
+        principal=Principal("u1", "dept_admin"),
+        session=_Session(row=_row(status=2)),
+        audit=audit,
+    )
+    response = client.post(f"{URL}/1/extend", json={"valid_to": "2026-12-20T10:00:00"})
+
+    assert response.status_code == 403
+    assert audit.entries == []
+
+
+def test_extend_success_audits(client: TestClient) -> None:
+    audit = _AuditService()
+    _override(
+        principal=Principal("admin1", "sys_admin"),
+        session=_Session(row=_row(status=2)),
+        audit=audit,
+    )
+    response = client.post(f"{URL}/1/extend", json={"valid_to": "2026-12-16T10:00:00"})
+
+    assert response.status_code == 200
+    assert audit.entries[0].action == "GRANT_EXTEND"
+    assert [entry.outcome for entry in audit.entries] == ["ATTEMPT", "SUCCESS"]

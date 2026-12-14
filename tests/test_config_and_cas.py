@@ -44,6 +44,12 @@ def test_web_home_url_allows_relative_or_http() -> None:
         Settings(web_home_url="javascript:alert(1)")
 
 
+def test_audit_read_url_must_differ_from_writer() -> None:
+    url = "mysql+asyncmy://audit_writer:pw@127.0.0.1:3307/gams_audit"
+    with pytest.raises(ValidationError):
+        Settings(audit_db_url=url, audit_read_db_url=url)
+
+
 def test_decode_cas_attribute_chinese() -> None:
     encoded = base64.b64encode("王强".encode()).decode("ascii")
     assert decode_cas_attribute(encoded) == "王强"

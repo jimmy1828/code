@@ -25,7 +25,7 @@ class AuthGrant(Base):
     valid_to: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     approver_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     status: Mapped[int] = mapped_column(
-        SmallInteger, nullable=False, comment="1待审批 2已批准 3已拒绝 4已过期 5已用完"
+        SmallInteger, nullable=False, comment="1待审批 2已批准 3已拒绝 4已过期 5已用完 6已撤销"
     )
     purpose: Mapped[str | None] = mapped_column(String(16), nullable=True)
     created_at: Mapped[datetime] = mapped_column(mysql.DATETIME(fsp=3), nullable=False)
@@ -34,6 +34,13 @@ class AuthGrant(Base):
     )
     decision_note: Mapped[str | None] = mapped_column(
         String(255), nullable=True, comment="审批意见，拒绝时必填"
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        mysql.DATETIME(fsp=3), nullable=True, comment="撤销时间；仅已批准授权单可撤销"
+    )
+    revoked_by: Mapped[str | None] = mapped_column(String(32), nullable=True, comment="撤销操作人")
+    revoke_reason: Mapped[str | None] = mapped_column(
+        String(255), nullable=True, comment="撤销原因"
     )
 
     __table_args__ = (Index("idx_grant_applicant_time", "applicant_id", "created_at"),)

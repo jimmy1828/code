@@ -49,12 +49,18 @@ export const GRANT_STATUS_TEXT: Record<number, string> = {
   1: '待审批',
   2: '已通过',
   3: '已驳回',
+  4: '已过期',
+  5: '已用完',
+  6: '已撤销',
 }
 
 export const GRANT_STATUS_TAG_TYPE: Record<number, 'success' | 'warning' | 'danger' | 'info'> = {
   1: 'warning',
   2: 'success',
   3: 'danger',
+  4: 'info',
+  5: 'info',
+  6: 'danger',
 }
 
 export const BATCH_STATUS_TAG_TYPE: Record<number, 'success' | 'warning' | 'danger' | 'info'> = {
@@ -78,6 +84,29 @@ export const GRANT_APPROVER_ROLES = ['sys_admin', 'security_admin']
 export const OPS_READ_ROLES = ['sys_admin', 'security_admin', 'audit_admin']
 
 export const OPS_RETRY_ROLES = ['sys_admin', 'security_admin']
+
+// 审计日志仅对审计管理员与系统管理员开放（与后端 AUDIT_VIEW_ROLES 保持一致）
+export const AUDIT_READ_ROLES = ['audit_admin', 'sys_admin']
+
+export const AUDIT_ACTION_TEXT: Record<string, string> = {
+  QUERY: '数据查询',
+  EXPORT: '批量导出',
+  IMPORT: '数据导入',
+  INGEST_RETRY: '接入重试',
+  GRANT_APPLY: '授权单申请',
+  GRANT_APPROVE: '授权单审批',
+  GRANT_REJECT: '授权单驳回',
+  GRANT_REVOKE: '授权单撤销',
+  GRANT_EXTEND: '授权单延期',
+  AUDIT_QUERY: '审计日志查询',
+  LOGIN: '登录',
+  LOGOUT: '注销',
+}
+
+export const AUDIT_OUTCOME_TEXT: Record<string, string> = {
+  ATTEMPT: '尝试',
+  SUCCESS: '成功',
+}
 
 export function labelOf(map: Record<number, string>, value: number): string {
   return map[value] ?? String(value)

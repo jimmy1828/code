@@ -42,3 +42,15 @@ export function approveGrant(grantId: number, note?: string): Promise<GrantItem>
 export function rejectGrant(grantId: number, note: string): Promise<GrantItem> {
   return http.post<GrantItem>(`${BASE}/${grantId}/reject`, { note })
 }
+
+export function getGrant(grantId: number): Promise<GrantItem> {
+  return http.get<GrantItem>(`${BASE}/${grantId}`)
+}
+
+export function revokeGrant(grantId: number, reason: string): Promise<GrantItem> {
+  return http.post<GrantItem>(`${BASE}/${grantId}/revoke`, { reason })
+}
+
+export function extendGrant(grantId: number, validTo: string): Promise<GrantItem> {
+  return http.post<GrantItem>(`${BASE}/${grantId}/extend`, { valid_to: validTo })
+}

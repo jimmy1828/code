@@ -30,6 +30,10 @@ GRANT_TYPES = frozenset({GRANT_TYPE_CROSS_DEPT, GRANT_TYPE_EXPORT, GRANT_TYPE_BU
 GRANT_STATUS_PENDING = 1
 GRANT_STATUS_APPROVED = 2
 GRANT_STATUS_REJECTED = 3
+GRANT_STATUS_REVOKED = 6
+GRANT_STATUSES = frozenset(
+    {GRANT_STATUS_PENDING, GRANT_STATUS_APPROVED, GRANT_STATUS_REJECTED, 4, 5, GRANT_STATUS_REVOKED}
+)
 
 APPROVER_ROLES = frozenset({"sys_admin", "security_admin"})
 
@@ -55,7 +59,8 @@ _INSERT_SQL = text(
 )
 _GET_SQL = text(
     "SELECT grant_id, applicant_id, grant_type, scope_dept, max_rows, valid_from, valid_to, "
-    "approver_id, status, purpose, created_at, decided_at, decision_note "
+    "approver_id, status, purpose, created_at, decided_at, decision_note, "
+    "revoked_at, revoked_by, revoke_reason "
     "FROM auth_grant WHERE grant_id = :grant_id"
 )
 _DECIDE_SQL = text(
@@ -65,13 +70,15 @@ _DECIDE_SQL = text(
 )
 _LIST_SQL = text(
     "SELECT grant_id, applicant_id, grant_type, scope_dept, max_rows, valid_from, valid_to, "
-    "approver_id, status, purpose, created_at, decided_at, decision_note "
+    "approver_id, status, purpose, created_at, decided_at, decision_note, "
+    "revoked_at, revoked_by, revoke_reason "
     "FROM auth_grant WHERE applicant_id = :user_id "
     "ORDER BY created_at DESC, grant_id DESC LIMIT :limit OFFSET :offset"
 )
 _LIST_BY_STATUS_SQL = text(
     "SELECT grant_id, applicant_id, grant_type, scope_dept, max_rows, valid_from, valid_to, "
-    "approver_id, status, purpose, created_at, decided_at, decision_note "
+    "approver_id, status, purpose, created_at, decided_at, decision_note, "
+    "revoked_at, revoked_by, revoke_reason "
     "FROM auth_grant WHERE applicant_id = :user_id AND status = :status "
     "ORDER BY created_at DESC, grant_id DESC LIMIT :limit OFFSET :offset"
 )
@@ -81,11 +88,21 @@ _COUNT_BY_STATUS_SQL = text(
 )
 _PENDING_LIST_SQL = text(
     "SELECT grant_id, applicant_id, grant_type, scope_dept, max_rows, valid_from, valid_to, "
-    "approver_id, status, purpose, created_at, decided_at, decision_note "
+    "approver_id, status, purpose, created_at, decided_at, decision_note, "
+    "revoked_at, revoked_by, revoke_reason "
     "FROM auth_grant WHERE status = :pending "
     "ORDER BY created_at ASC, grant_id ASC LIMIT :limit OFFSET :offset"
 )
 _PENDING_COUNT_SQL = text("SELECT COUNT(*) FROM auth_grant WHERE status = :pending")
+_REVOKE_SQL = text(
+    "UPDATE auth_grant SET status = :revoked, revoked_at = :revoked_at, "
+    "revoked_by = :revoked_by, revoke_reason = :reason "
+    "WHERE grant_id = :grant_id AND status = :approved"
+)
+_EXTEND_SQL = text(
+    "UPDATE auth_grant SET valid_to = :valid_to "
+    "WHERE grant_id = :grant_id AND status = :approved"
+)
 
 
 class AuditWriter(Protocol):
@@ -172,6 +189,9 @@ class GrantView:
     created_at: datetime
     decided_at: datetime | None
     decision_note: str | None
+    revoked_at: datetime | None
+    revoked_by: str | None
+    revoke_reason: str | None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -190,6 +210,9 @@ class GrantView:
             "created_at": self.created_at.isoformat(sep=" "),
             "decided_at": self.decided_at.isoformat(sep=" ") if self.decided_at else None,
             "decision_note": self.decision_note,
+            "revoked_at": self.revoked_at.isoformat(sep=" ") if self.revoked_at else None,
+            "revoked_by": self.revoked_by,
+            "revoke_reason": self.revoke_reason,
         }
 
 
@@ -224,6 +247,9 @@ def _view(row: Any) -> GrantView:
         created_at=row[10],
         decided_at=row[11],
         decision_note=row[12],
+        revoked_at=row[13],
+        revoked_by=row[14],
+        revoke_reason=row[15],
     )
 
 
@@ -469,13 +495,7 @@ async def list_my_grants(
     size: int = DEFAULT_PAGE_SIZE,
 ) -> GrantPage:
     """本人授权单，按创建时间倒序；先成功写审计再返回。"""
-    if status is not None and status not in {
-        GRANT_STATUS_PENDING,
-        GRANT_STATUS_APPROVED,
-        GRANT_STATUS_REJECTED,
-        4,
-        5,
-    }:
+    if status is not None and status not in GRANT_STATUSES:
         raise InvalidParamError("授权单状态取值不合法")
     if not 1 <= size <= MAX_PAGE_SIZE:
         raise InvalidParamError(f"每页条数必须在 1 到 {MAX_PAGE_SIZE} 之间")
@@ -537,3 +557,148 @@ async def list_pending_grants(
         query_cond=f"scope=pending;page={page};size={size}",
     )
     return GrantPage(total=total, page=page, size=size, items=[_view(row) for row in rows])
+
+
+async def _load(session: AsyncSession, grant_id: int) -> GrantView:
+    row = (await session.execute(_GET_SQL, {"grant_id": grant_id})).first()
+    if row is None:
+        raise NotFoundError("授权单不存在")
+    return _view(row)
+
+
+def _ensure_owner_or_approver(principal: Principal, view: GrantView) -> None:
+    """本人可查看/撤销自己的授权单；审批角色可处理全部授权单。"""
+    if principal.user_id != view.applicant_id and principal.role not in APPROVER_ROLES:
+        raise PermissionDeniedError("仅申请人本人或审批角色可执行该操作")
+
+
+async def get_grant(
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    audit: AuditWriter,
+    grant_id: int,
+) -> GrantView:
+    """授权单详情：先成功写审计再返回（fail-closed）。"""
+    view = await _load(session, grant_id)
+    _ensure_owner_or_approver(principal, view)
+
+    await _write_audit(
+        audit,
+        target_id=str(grant_id),
+        outcome="SUCCESS",
+        result_cnt=1,
+        query_cond="scope=grant_detail",
+    )
+    return view
+
+
+async def revoke_grant(
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    audit: AuditWriter,
+    grant_id: int,
+    reason: str,
+) -> GrantView:
+    """撤销已批准的授权单：本人或审批角色可撤销，原因必填，撤销后立即失效。"""
+    note = reason.strip()
+    if not note:
+        raise InvalidParamError("撤销时必须填写撤销原因")
+    if len(note) > MAX_NOTE_LEN:
+        raise InvalidParamError(f"撤销原因不得超过 {MAX_NOTE_LEN} 字符")
+
+    current = await _load(session, grant_id)
+    _ensure_owner_or_approver(principal, current)
+    if current.status != GRANT_STATUS_APPROVED:
+        raise InvalidParamError("仅已批准的授权单可撤销")
+
+    try:
+        result = await session.execute(
+            _REVOKE_SQL,
+            {
+                "revoked": GRANT_STATUS_REVOKED,
+                "revoked_at": now_local(),
+                "revoked_by": principal.user_id,
+                "reason": note,
+                "grant_id": grant_id,
+                "approved": GRANT_STATUS_APPROVED,
+            },
+        )
+        if (getattr(result, "rowcount", 0) or 0) != 1:
+            raise InvalidParamError("该授权单状态已变化，不能撤销")
+        await _write_audit(
+            audit,
+            target_id=str(grant_id),
+            outcome="ATTEMPT",
+            query_cond=f"status={GRANT_STATUS_REVOKED}",
+            grant_id=grant_id,
+        )
+        await session.commit()
+    except Exception:
+        await session.rollback()
+        raise
+
+    # 主库已提交，补记成功；补记失败则按审计不可用拒绝本次响应（撤销已生效）
+    await _write_audit(
+        audit,
+        target_id=str(grant_id),
+        outcome="SUCCESS",
+        query_cond=f"status={GRANT_STATUS_REVOKED}",
+        grant_id=grant_id,
+    )
+    return await _load(session, grant_id)
+
+
+async def extend_grant(
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    audit: AuditWriter,
+    grant_id: int,
+    valid_to: datetime,
+) -> GrantView:
+    """延期已批准的授权单：只能延后不能缩短，延长后总有效期仍受上限约束。"""
+    if principal.role not in APPROVER_ROLES:
+        raise PermissionDeniedError("仅系统管理员或安全管理员可延期授权单")
+
+    current = await _load(session, grant_id)
+    if current.status != GRANT_STATUS_APPROVED:
+        raise InvalidParamError("仅已批准的授权单可延期")
+    if valid_to <= current.valid_to:
+        raise InvalidParamError("延期后的截止时间必须晚于当前截止时间")
+    if valid_to - current.valid_from > timedelta(days=MAX_VALID_DAYS):
+        raise InvalidParamError(f"授权有效期不得超过 {MAX_VALID_DAYS} 天")
+
+    try:
+        result = await session.execute(
+            _EXTEND_SQL,
+            {
+                "valid_to": valid_to,
+                "grant_id": grant_id,
+                "approved": GRANT_STATUS_APPROVED,
+            },
+        )
+        if (getattr(result, "rowcount", 0) or 0) != 1:
+            raise InvalidParamError("该授权单状态已变化，不能延期")
+        await _write_audit(
+            audit,
+            target_id=str(grant_id),
+            outcome="ATTEMPT",
+            query_cond=f"valid_to={valid_to.isoformat(sep=' ', timespec='minutes')}",
+            grant_id=grant_id,
+        )
+        await session.commit()
+    except Exception:
+        await session.rollback()
+        raise
+
+    # 主库已提交，补记成功；补记失败则按审计不可用拒绝本次响应（延期已生效）
+    await _write_audit(
+        audit,
+        target_id=str(grant_id),
+        outcome="SUCCESS",
+        query_cond=f"valid_to={valid_to.isoformat(sep=' ', timespec='minutes')}",
+        grant_id=grant_id,
+    )
+    return await _load(session, grant_id)

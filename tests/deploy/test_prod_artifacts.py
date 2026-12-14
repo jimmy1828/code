@@ -218,6 +218,7 @@ def test_env_example_keeps_production_red_lines() -> None:
         "GAMS_DB_URL",
         "GAMS_DB_URL_MIGRATION",
         "GAMS_AUDIT_DB_URL",
+        "GAMS_AUDIT_READ_DB_URL",
         "GAMS_REDIS_URL",
         "GAMS_CAS_BASE_URL",
         "GAMS_CAS_SERVICE",

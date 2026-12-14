@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     db_url: str
     db_url_migration: str
     audit_db_url: str
+    # 审计查询使用独立只读账号（audit_reader），与写入账号物理分离
+    audit_read_db_url: str
     redis_url: str
 
     # 逗号分隔的显式来源白名单
@@ -107,6 +109,12 @@ class Settings(BaseSettings):
     def _prod_requires_https_service(self) -> "Settings":
         if self.env == "prod" and not self.cas_service.startswith("https://"):
             raise ValueError("生产环境 CAS service 必须使用 https")
+        return self
+
+    @model_validator(mode="after")
+    def _audit_read_is_not_writer(self) -> "Settings":
+        if self.audit_read_db_url == self.audit_db_url:
+            raise ValueError("审计查询必须使用只读账号，禁止复用 audit_writer 连接串")
         return self
 
     @property

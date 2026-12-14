@@ -14,11 +14,15 @@ from app.modules.admin.service import (
     GRANT_STATUS_APPROVED,
     GRANT_STATUS_PENDING,
     GRANT_STATUS_REJECTED,
+    GRANT_STATUS_REVOKED,
     apply_grant,
     approve_grant,
+    extend_grant,
+    get_grant,
     list_my_grants,
     normalize_scope,
     reject_grant,
+    revoke_grant,
 )
 from app.shared.principal import Principal
 
@@ -59,6 +63,9 @@ def _row(
         status,
         "TRACE",
         NOW,
+        None,
+        None,
+        None,
         None,
         None,
     )
@@ -358,3 +365,172 @@ async def test_list_my_grants_rejects_bad_status() -> None:
             audit=_Audit(),
             status=99,
         )
+
+
+async def test_get_grant_denies_stranger() -> None:
+    with pytest.raises(PermissionDeniedError):
+        await get_grant(
+            _Session(row=_row(applicant_id="u2")),  # type: ignore[arg-type]
+            principal=_applicant(),
+            audit=_Audit(),
+            grant_id=1,
+        )
+
+
+async def test_get_grant_returns_after_audit() -> None:
+    audit = _Audit()
+    view = await get_grant(
+        _Session(row=_row()),  # type: ignore[arg-type]
+        principal=_applicant(),
+        audit=audit,
+        grant_id=1,
+    )
+
+    assert view.grant_id == 1
+    assert audit.calls[0]["target_id"] == "1"
+    assert audit.calls[0]["outcome"] == "SUCCESS"
+    assert audit.calls[0]["result_cnt"] == 1
+
+
+async def test_get_grant_missing_is_404() -> None:
+    with pytest.raises(NotFoundError):
+        await get_grant(
+            _Session(row=None),  # type: ignore[arg-type]
+            principal=_approver(),
+            audit=_Audit(),
+            grant_id=99,
+        )
+
+
+async def test_revoke_requires_reason() -> None:
+    with pytest.raises(InvalidParamError):
+        await revoke_grant(
+            _Session(row=_row(status=GRANT_STATUS_APPROVED)),  # type: ignore[arg-type]
+            principal=_applicant(),
+            audit=_Audit(),
+            grant_id=1,
+            reason="   ",
+        )
+
+
+async def test_revoke_rejects_pending_grant() -> None:
+    with pytest.raises(InvalidParamError):
+        await revoke_grant(
+            _Session(row=_row(status=GRANT_STATUS_PENDING)),  # type: ignore[arg-type]
+            principal=_approver(),
+            audit=_Audit(),
+            grant_id=1,
+            reason="重复申请",
+        )
+
+
+async def test_revoke_by_stranger_is_denied() -> None:
+    with pytest.raises(PermissionDeniedError):
+        await revoke_grant(
+            _Session(row=_row(applicant_id="u2", status=GRANT_STATUS_APPROVED)),  # type: ignore[arg-type]
+            principal=_applicant(),
+            audit=_Audit(),
+            grant_id=1,
+            reason="不再需要",
+        )
+
+
+async def test_revoke_success_marks_status_and_audits() -> None:
+    session = _Session(row=_row(status=GRANT_STATUS_APPROVED))
+    audit = _Audit()
+    view = await revoke_grant(
+        session,  # type: ignore[arg-type]
+        principal=_applicant(),
+        audit=audit,
+        grant_id=1,
+        reason="申请人主动撤回",
+    )
+
+    assert view.grant_id == 1
+    assert session.commits == 1
+    update_params = session.executed[1][1]
+    assert update_params is not None
+    assert update_params["revoked"] == GRANT_STATUS_REVOKED
+    assert update_params["revoked_by"] == "u1"
+    assert update_params["reason"] == "申请人主动撤回"
+    assert [call["outcome"] for call in audit.calls] == ["ATTEMPT", "SUCCESS"]
+    assert audit.calls[1]["grant_id"] == 1
+
+
+async def test_revoke_audit_failure_rolls_back() -> None:
+    session = _Session(row=_row(status=GRANT_STATUS_APPROVED))
+    with pytest.raises(AuditUnavailableError):
+        await revoke_grant(
+            session,  # type: ignore[arg-type]
+            principal=_applicant(),
+            audit=_Audit(fail=True),
+            grant_id=1,
+            reason="生变",
+        )
+    assert session.rollbacks == 1
+    assert session.commits == 0
+
+
+async def test_revoke_concurrent_conflict_rolls_back() -> None:
+    session = _Session(row=_row(status=GRANT_STATUS_APPROVED), update_rowcount=0)
+    with pytest.raises(InvalidParamError):
+        await revoke_grant(
+            session,  # type: ignore[arg-type]
+            principal=_approver(),
+            audit=_Audit(),
+            grant_id=1,
+            reason="生变",
+        )
+    assert session.commits == 0
+
+
+async def test_extend_requires_approver_role() -> None:
+    with pytest.raises(PermissionDeniedError):
+        await extend_grant(
+            _Session(row=_row(status=GRANT_STATUS_APPROVED)),  # type: ignore[arg-type]
+            principal=_applicant(),
+            audit=_Audit(),
+            grant_id=1,
+            valid_to=NOW + timedelta(days=10),
+        )
+
+
+async def test_extend_rejects_shorter_deadline() -> None:
+    with pytest.raises(InvalidParamError):
+        await extend_grant(
+            _Session(row=_row(status=GRANT_STATUS_APPROVED)),  # type: ignore[arg-type]
+            principal=_approver(),
+            audit=_Audit(),
+            grant_id=1,
+            valid_to=NOW + timedelta(days=1),
+        )
+
+
+async def test_extend_rejects_beyond_max_days() -> None:
+    with pytest.raises(InvalidParamError):
+        await extend_grant(
+            _Session(row=_row(status=GRANT_STATUS_APPROVED)),  # type: ignore[arg-type]
+            principal=_approver(),
+            audit=_Audit(),
+            grant_id=1,
+            valid_to=NOW + timedelta(days=120),
+        )
+
+
+async def test_extend_success_updates_valid_to_and_audits() -> None:
+    session = _Session(row=_row(status=GRANT_STATUS_APPROVED))
+    audit = _Audit()
+    view = await extend_grant(
+        session,  # type: ignore[arg-type]
+        principal=_approver(),
+        audit=audit,
+        grant_id=1,
+        valid_to=NOW + timedelta(days=14),
+    )
+
+    assert view.grant_id == 1
+    assert session.commits == 1
+    update_params = session.executed[1][1]
+    assert update_params is not None
+    assert update_params["valid_to"] == NOW + timedelta(days=14)
+    assert [call["outcome"] for call in audit.calls] == ["ATTEMPT", "SUCCESS"]

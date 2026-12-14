@@ -16,6 +16,8 @@ from fastapi.responses import JSONResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.deps import get_audit_service, recorder_for, require_audit
+from app.audit.router import build_router as build_audit_router
+from app.auth.deps import get_current_principal
 from app.auth.middleware import SessionMiddleware
 from app.auth.router import build_router as build_auth_router
 from app.auth.session import SessionStore, build_redis_store
@@ -201,6 +203,12 @@ def create_app(session_store: SessionStore | None = None) -> FastAPI:
     )
     app.include_router(admin_router)
     app.include_router(ops_router)
+    app.include_router(
+        build_audit_router(
+            principal_dep=get_current_principal,
+            audit_guard=require_audit("AUDIT_QUERY"),
+        )
+    )
     app.include_router(
         build_access_router(resolve_person=resolve_person, grant_checker=check_grant)
     )

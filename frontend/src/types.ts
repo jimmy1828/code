@@ -104,6 +104,31 @@ export interface GrantItem {
   created_at: string
   decided_at: string | null
   decision_note: string | null
+  revoked_at: string | null
+  revoked_by: string | null
+  revoke_reason: string | null
+}
+
+export interface AuditLogItem {
+  log_id: number
+  user_id: string
+  user_role: string
+  action: string
+  outcome: string
+  target_id: string | null
+  query_cond: string | null
+  result_cnt: number | null
+  purpose: string | null
+  grant_id: number | null
+  client_ip: string
+  occurred_at: string
+}
+
+export interface AuditLogPage {
+  total: number
+  page: number
+  size: number
+  items: AuditLogItem[]
 }
 
 export interface GrantPage {

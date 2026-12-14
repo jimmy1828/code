@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 
 import { useAuthStore } from '@/stores/auth'
-import { OPS_READ_ROLES, ROLE_TEXT } from '@/utils/enums'
+import { AUDIT_READ_ROLES, OPS_READ_ROLES, ROLE_TEXT } from '@/utils/enums'
 
 const auth = useAuthStore()
 const route = useRoute()
@@ -19,6 +19,9 @@ const menus = computed(() => {
   ]
   if (auth.user && OPS_READ_ROLES.includes(auth.user.role)) {
     items.push({ path: '/ops', label: '接入批次运维' })
+  }
+  if (auth.user && AUDIT_READ_ROLES.includes(auth.user.role)) {
+    items.push({ path: '/audit', label: '审计日志' })
   }
   return items
 })

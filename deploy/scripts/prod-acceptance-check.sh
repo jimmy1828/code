@@ -181,6 +181,8 @@ expect_secret_equal "主库迁移账号口令" "$(url_password "${GAMS_DB_URL_MI
   "${GAMS_PROD_MAIN_DDL_PW:?}"
 expect_secret_equal "审计库只写账号口令" "$(url_password "${GAMS_AUDIT_DB_URL}")" \
   "${GAMS_PROD_AUDIT_WRITER_PW:?}"
+expect_secret_equal "审计库只读账号口令" "$(url_password "${GAMS_AUDIT_READ_DB_URL}")" \
+  "${GAMS_PROD_AUDIT_READER_PW:?}"
 expect_secret_equal "Redis 口令" "$(url_password "${GAMS_REDIS_URL}")" "${GAMS_PROD_REDIS_PW:?}"
 AUDIT_READER_PW="${GAMS_PROD_AUDIT_READER_PW:?deploy/.env 缺少 GAMS_PROD_AUDIT_READER_PW}"
 
