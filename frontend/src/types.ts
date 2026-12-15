@@ -138,6 +138,17 @@ export interface GrantPage {
   items: GrantItem[]
 }
 
+export interface PolicyItem {
+  role: string
+  resource: string
+  action: string
+}
+
+export interface PolicyList {
+  total: number
+  items: PolicyItem[]
+}
+
 export interface IngestBatchQueue {
   status: number | null
   retry_count: number | null

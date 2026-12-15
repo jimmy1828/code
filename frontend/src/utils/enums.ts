@@ -99,6 +99,8 @@ export const AUDIT_ACTION_TEXT: Record<string, string> = {
   GRANT_REVOKE: '授权单撤销',
   GRANT_EXTEND: '授权单延期',
   AUDIT_QUERY: '审计日志查询',
+  POLICY_QUERY: '访问策略查询',
+  POLICY_MANAGE: '访问策略维护',
   LOGIN: '登录',
   LOGOUT: '注销',
 }
@@ -107,6 +109,50 @@ export const AUDIT_OUTCOME_TEXT: Record<string, string> = {
   ATTEMPT: '尝试',
   SUCCESS: '成功',
 }
+
+// 访问策略：可授权能力目录，与后端 app/auth/policy.py 的 CAPABILITIES 保持一致
+export const POLICY_RESOURCE_TEXT: Record<string, string> = {
+  person: '人员数据',
+  access: '通行流水',
+  diagnose: '故障判定',
+  grants: '授权单',
+  ops: '接入运维',
+  audit: '审计日志',
+  policy: '策略管理',
+}
+
+export const POLICY_ACTION_TEXT: Record<string, string> = {
+  read: '查询',
+  export: '导出',
+  import: '导入',
+  apply: '申请',
+  approve: '审批',
+  extend: '延期',
+  revoke: '撤销',
+  retry: '重试',
+  manage: '维护',
+}
+
+export const POLICY_CAPABILITIES: Array<{ resource: string; action: string }> = [
+  { resource: 'person', action: 'read' },
+  { resource: 'person', action: 'export' },
+  { resource: 'person', action: 'import' },
+  { resource: 'access', action: 'read' },
+  { resource: 'diagnose', action: 'read' },
+  { resource: 'grants', action: 'read' },
+  { resource: 'grants', action: 'apply' },
+  { resource: 'grants', action: 'approve' },
+  { resource: 'grants', action: 'extend' },
+  { resource: 'grants', action: 'revoke' },
+  { resource: 'ops', action: 'read' },
+  { resource: 'ops', action: 'retry' },
+  { resource: 'audit', action: 'read' },
+  { resource: 'policy', action: 'read' },
+  { resource: 'policy', action: 'manage' },
+]
+
+// 策略维护仅对系统管理员开放（后端另有 sys_admin 兜底能力，避免锁死）
+export const POLICY_MANAGE_ROLES = ['sys_admin']
 
 export function labelOf(map: Record<number, string>, value: number): string {
   return map[value] ?? String(value)

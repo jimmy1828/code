@@ -1,7 +1,7 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 
 import { useAuthStore } from '@/stores/auth'
-import { OPS_READ_ROLES, AUDIT_READ_ROLES } from '@/utils/enums'
+import { AUDIT_READ_ROLES, OPS_READ_ROLES, POLICY_MANAGE_ROLES } from '@/utils/enums'
 
 const routes: RouteRecordRaw[] = [
   {
@@ -50,6 +50,12 @@ const routes: RouteRecordRaw[] = [
         name: 'audit',
         component: () => import('@/views/AuditLogsView.vue'),
         meta: { title: '审计日志', roles: AUDIT_READ_ROLES },
+      },
+      {
+        path: 'policies',
+        name: 'policies',
+        component: () => import('@/views/PoliciesView.vue'),
+        meta: { title: '访问策略', roles: POLICY_MANAGE_ROLES },
       },
     ],
   },

@@ -19,6 +19,7 @@ from app.audit.deps import get_audit_service, recorder_for, require_audit
 from app.audit.router import build_router as build_audit_router
 from app.auth.deps import get_current_principal
 from app.auth.middleware import SessionMiddleware
+from app.auth.policy_router import build_router as build_policy_router
 from app.auth.router import build_router as build_auth_router
 from app.auth.session import SessionStore, build_redis_store
 from app.core.config import get_settings
@@ -202,6 +203,13 @@ def create_app(session_store: SessionStore | None = None) -> FastAPI:
         )
     )
     app.include_router(admin_router)
+    app.include_router(
+        build_policy_router(
+            principal_dep=get_current_principal,
+            query_audit_guard=require_audit("POLICY_QUERY", purpose="POLICY"),
+            manage_audit_guard=require_audit("POLICY_MANAGE", purpose="POLICY"),
+        )
+    )
     app.include_router(ops_router)
     app.include_router(
         build_audit_router(
