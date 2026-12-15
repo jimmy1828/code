@@ -79,15 +79,6 @@ export const QUEUE_STATUS_TEXT: Record<number, string> = {
   4: '失败',
 }
 
-export const GRANT_APPROVER_ROLES = ['sys_admin', 'security_admin']
-
-export const OPS_READ_ROLES = ['sys_admin', 'security_admin', 'audit_admin']
-
-export const OPS_RETRY_ROLES = ['sys_admin', 'security_admin']
-
-// 审计日志仅对审计管理员与系统管理员开放（与后端 AUDIT_VIEW_ROLES 保持一致）
-export const AUDIT_READ_ROLES = ['audit_admin', 'sys_admin']
-
 export const AUDIT_ACTION_TEXT: Record<string, string> = {
   QUERY: '数据查询',
   EXPORT: '批量导出',
@@ -150,9 +141,6 @@ export const POLICY_CAPABILITIES: Array<{ resource: string; action: string }> = 
   { resource: 'policy', action: 'read' },
   { resource: 'policy', action: 'manage' },
 ]
-
-// 策略维护仅对系统管理员开放（后端另有 sys_admin 兜底能力，避免锁死）
-export const POLICY_MANAGE_ROLES = ['sys_admin']
 
 export function labelOf(map: Record<number, string>, value: number): string {
   return map[value] ?? String(value)

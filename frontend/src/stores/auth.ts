@@ -26,5 +26,10 @@ export const useAuthStore = defineStore('auth', () => {
     resolved.value = true
   }
 
-  return { user, resolved, ensureLoaded, clear }
+  // 界面门禁统一入口：菜单、路由、按钮都只问 can()，不各自维护角色数组
+  function can(capability: string): boolean {
+    return user.value?.capabilities.includes(capability) ?? false
+  }
+
+  return { user, resolved, ensureLoaded, clear, can }
 })

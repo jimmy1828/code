@@ -103,3 +103,16 @@ def is_allowed(
     if role == SUPER_ROLE:
         return True
     return bool(enforcer_for(rules).enforce(role, resource, action))
+
+
+def capabilities_of(rules: Iterable[tuple[str, str, str]], role: str) -> list[str]:
+    """角色当前具备的能力清单（`资源:动作`），供 /auth/me 下发前端做界面门禁。
+
+    只是界面显隐依据，服务端仍按各自 service 层的判定执行，前端清单不可信。
+    """
+    snapshot = tuple(rules)
+    return sorted(
+        f"{resource}:{action}"
+        for resource, action in CAPABILITIES
+        if is_allowed(snapshot, role=role, resource=resource, action=action)
+    )

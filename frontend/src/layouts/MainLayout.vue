@@ -2,32 +2,21 @@
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 
+import { menuRoutes } from '@/router'
 import { useAuthStore } from '@/stores/auth'
-import { AUDIT_READ_ROLES, OPS_READ_ROLES, POLICY_MANAGE_ROLES, ROLE_TEXT } from '@/utils/enums'
+import { ROLE_TEXT } from '@/utils/enums'
 
 const auth = useAuthStore()
 const route = useRoute()
 
 const activeMenu = computed(() => route.path)
 const roleText = computed(() => (auth.user ? (ROLE_TEXT[auth.user.role] ?? auth.user.role) : ''))
-const menus = computed(() => {
-  const items = [
-    { path: '/access', label: '通行流水查询' },
-    { path: '/persons', label: '人员查询' },
-    { path: '/diagnose', label: '故障归属判定' },
-    { path: '/grants', label: '授权单管理' },
-  ]
-  if (auth.user && OPS_READ_ROLES.includes(auth.user.role)) {
-    items.push({ path: '/ops', label: '接入批次运维' })
-  }
-  if (auth.user && AUDIT_READ_ROLES.includes(auth.user.role)) {
-    items.push({ path: '/audit', label: '审计日志' })
-  }
-  if (auth.user && POLICY_MANAGE_ROLES.includes(auth.user.role)) {
-    items.push({ path: '/policies', label: '访问策略' })
-  }
-  return items
-})
+// 菜单完全由路由表 + 能力清单推导，不再单独维护可见角色数组
+const menus = computed(() =>
+  menuRoutes
+    .filter((item) => auth.can(item.capability))
+    .map((item) => ({ path: item.path, label: item.title })),
+)
 
 function logout(): void {
   // 后端注销是 POST 且 302 到 CAS logout，用表单提交让浏览器自然跟随跳转

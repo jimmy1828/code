@@ -14,6 +14,7 @@ from typing import Annotated, Any, Protocol, cast
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.cas import (
     build_login_url,
@@ -22,8 +23,10 @@ from app.auth.cas import (
     validate_ticket,
 )
 from app.auth.deps import get_current_principal
+from app.auth.policy_service import capabilities_for
 from app.auth.session import SessionStore
 from app.core.config import get_settings
+from app.core.db import get_session
 from app.core.errors import NotAuthenticatedError
 from app.core.response import ok
 from app.shared.principal import Principal
@@ -143,6 +146,7 @@ def build_router(
         request: Request,
         principal: Annotated[Principal, Depends(get_current_principal)],
         audit: Annotated[AuditRecorder, Depends(audit_guard)],
+        session: Annotated[AsyncSession, Depends(get_session)],
     ) -> dict[str, object]:
         # 会话主体信息同属受审数据：先成功写审计再返回，失败即 503
         await audit.record(
@@ -156,6 +160,8 @@ def build_router(
                 "role": principal.role,
                 "dept_ids": list(principal.dept_ids),
                 "building_ids": list(principal.building_ids),
+                # capabilities 由 Casbin 策略表实时计算，只用于前端界面门禁
+                "capabilities": await capabilities_for(session, principal.role),
             },
             trace_id=_trace_id(request),
         )

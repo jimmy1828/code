@@ -9,16 +9,13 @@ import { useAuthStore } from '@/stores/auth'
 import type { IngestBatchItem, IngestBatchPage } from '@/types'
 import {
   BATCH_STATUS_TAG_TYPE,
-  OPS_RETRY_ROLES,
   QUEUE_STATUS_TEXT,
   labelOf,
   statusTagType,
 } from '@/utils/enums'
 
 const auth = useAuthStore()
-const canRetry = computed(
-  () => !!auth.user && OPS_RETRY_ROLES.includes(auth.user.role),
-)
+const canRetry = computed(() => auth.can('ops:retry'))
 
 const form = reactive<{ source_system: string; dataset: string; status: number | undefined }>({
   source_system: '',

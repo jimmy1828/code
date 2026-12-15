@@ -15,7 +15,6 @@ import { errorMessage } from '@/api/http'
 import { useAuthStore } from '@/stores/auth'
 import type { GrantItem, GrantPage } from '@/types'
 import {
-  GRANT_APPROVER_ROLES,
   GRANT_STATUS_TAG_TYPE,
   GRANT_STATUS_TEXT,
   GRANT_TYPE_TEXT,
@@ -24,9 +23,9 @@ import {
 } from '@/utils/enums'
 
 const auth = useAuthStore()
-const isApprover = computed(
-  () => !!auth.user && GRANT_APPROVER_ROLES.includes(auth.user.role),
-)
+// 审批/延期/撤销/申请按钮显隐统一问能力码，与后端 Casbin 策略保持一致
+const canApprove = computed(() => auth.can('grants:approve'))
+const canApply = computed(() => auth.can('grants:apply'))
 
 // ---- 我的授权单 ----
 const mineStatus = ref<number | undefined>(undefined)
@@ -65,7 +64,7 @@ const pendingLoading = ref(false)
 const pending = ref<GrantPage | null>(null)
 
 async function loadPending(resetPage = true): Promise<void> {
-  if (!isApprover.value) {
+  if (!canApprove.value) {
     return
   }
   if (resetPage) {
@@ -246,9 +245,9 @@ const canRevoke = computed(() => {
   if (!row || row.status !== 2 || !auth.user) {
     return false
   }
-  return row.applicant_id === auth.user.user_id || isApprover.value
+  return row.applicant_id === auth.user.user_id || auth.can('grants:revoke')
 })
-const canExtend = computed(() => isApprover.value && detail.value?.status === 2)
+const canExtend = computed(() => auth.can('grants:extend') && detail.value?.status === 2)
 
 const revokeVisible = ref(false)
 const revoking = ref(false)
@@ -332,7 +331,7 @@ async function submitExtend(): Promise<void> {
           <el-option :value="3" :label="GRANT_STATUS_TEXT[3]" />
           <el-option :value="6" :label="GRANT_STATUS_TEXT[6]" />
         </el-select>
-        <el-button type="primary" @click="openApply">申请授权单</el-button>
+        <el-button v-if="canApply" type="primary" @click="openApply">申请授权单</el-button>
         <el-input-number
           v-model="lookupId"
           :min="1"
@@ -407,7 +406,7 @@ async function submitExtend(): Promise<void> {
       />
     </el-card>
 
-    <el-card v-if="isApprover" shadow="never" class="page-card">
+    <el-card v-if="canApprove" shadow="never" class="page-card">
       <div class="summary">
         <span class="section-title">待审批</span>
         <el-button size="small" :loading="pendingLoading" @click="loadPending()">刷新</el-button>

@@ -2,8 +2,8 @@
 
 import pytest
 
-from app.auth.policy import is_allowed
-from app.auth.policy_service import add_policy, list_policies, remove_policy
+from app.auth.policy import CAPABILITIES, is_allowed
+from app.auth.policy_service import add_policy, capabilities_for, list_policies, remove_policy
 from app.core.errors import (
     AuditUnavailableError,
     InvalidParamError,
@@ -285,6 +285,14 @@ async def test_remove_policy_missing_returns_not_found() -> None:
 
     assert session.rollbacks == 1
     assert audit.calls == []
+
+
+async def test_capabilities_for_follows_policy_rows() -> None:
+    assert await capabilities_for(_Session(), "security_admin") == ["grants:approve"]  # type: ignore[arg-type]
+    assert await capabilities_for(_Session(), "viewer") == ["person:read"]  # type: ignore[arg-type]
+    assert await capabilities_for(_Session(), "sys_admin") == sorted(  # type: ignore[arg-type]
+        f"{resource}:{action}" for resource, action in CAPABILITIES
+    )
 
 
 def test_is_allowed_follows_rules() -> None:

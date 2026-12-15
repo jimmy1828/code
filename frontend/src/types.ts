@@ -3,6 +3,8 @@ export interface AuthUser {
   role: string
   dept_ids: string[]
   building_ids: string[]
+  /** 能力码清单（`资源:动作`），由后端 Casbin 策略表计算，仅用于界面门禁 */
+  capabilities: string[]
 }
 
 export interface PersonItem {

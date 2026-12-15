@@ -12,7 +12,13 @@ from typing import Protocol
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.policy import POLICY_MANAGE, POLICY_READ, is_allowed, validate_policy
+from app.auth.policy import (
+    POLICY_MANAGE,
+    POLICY_READ,
+    capabilities_of,
+    is_allowed,
+    validate_policy,
+)
 from app.core.errors import (
     AuditUnavailableError,
     InvalidParamError,
@@ -113,6 +119,14 @@ async def _write_audit(
 
 def _normalize(*, role: str, resource: str, action: str) -> tuple[str, str, str]:
     return validate_policy(role=role.strip(), resource=resource.strip(), action=action.strip())
+
+
+async def capabilities_for(session: AsyncSession, role: str) -> list[str]:
+    """当前角色的能力清单，供 /auth/me 下发前端做菜单/按钮显隐。
+
+    不单独写审计：调用方（/auth/me）已按 fail-closed 记录本次查询。
+    """
+    return capabilities_of(_tuples(await _load_rules(session)), role)
 
 
 async def list_policies(

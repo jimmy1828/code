@@ -12,8 +12,31 @@ from fastapi.testclient import TestClient
 from app.audit.deps import get_audit_service
 from app.auth.cas import CasIdentity
 from app.auth.session import MemorySessionStore
+from app.core.db import get_session
 from app.main import create_app
 from app.shared.principal import Principal
+
+# /auth/me 的能力清单来自 Casbin 策略表，这里用最小策略代替真实主库
+POLICY_ROWS = [
+    ("dept_admin", "person", "read"),
+    ("dept_admin", "person", "export"),
+    ("dept_admin", "access", "read"),
+    ("dept_admin", "grants", "apply"),
+    ("viewer", "person", "read"),
+]
+
+
+class _Result:
+    def __init__(self, rows: list[tuple[str, str, str]]) -> None:
+        self._rows = rows
+
+    def all(self) -> list[tuple[str, str, str]]:
+        return list(self._rows)
+
+
+class _PolicySession:
+    async def execute(self, stmt: object, params: dict[str, object] | None = None) -> _Result:
+        return _Result(POLICY_ROWS)
 
 
 class _AuditService:
@@ -36,6 +59,7 @@ def audit() -> _AuditService:
 def client(audit: _AuditService) -> Iterator[TestClient]:
     app = create_app(session_store=MemorySessionStore())
     app.dependency_overrides[get_audit_service] = lambda: audit
+    app.dependency_overrides[get_session] = lambda: _PolicySession()
     yield TestClient(app)
     app.dependency_overrides.clear()
 
@@ -84,6 +108,12 @@ def test_callback_sets_session_and_me_works(
     me = client.get("/auth/me")
     assert me.status_code == 200
     assert me.json()["data"]["building_ids"] == ["B01"]
+    assert me.json()["data"]["capabilities"] == [
+        "access:read",
+        "grants:apply",
+        "person:export",
+        "person:read",
+    ]
     assert audit.entries[-1].query_cond == "endpoint=/auth/me"
 
 
@@ -123,6 +153,21 @@ def test_callback_invalid_ticket_rejected(
 def test_me_without_session_is_401(client: TestClient) -> None:
     response = client.get("/auth/me")
     assert response.status_code == 401
+
+
+def test_me_capabilities_cover_super_role(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fake_validate(ticket: str) -> CasIdentity | None:
+        return CasIdentity("admin9", {"role": "sys_admin"})
+
+    monkeypatch.setattr("app.auth.router.validate_ticket", fake_validate)
+    login = client.get("/auth/cas/callback", params={"ticket": "ST-admin", "format": "json"})
+    assert login.status_code == 200
+
+    capabilities = client.get("/auth/me").json()["data"]["capabilities"]
+    assert "policy:manage" in capabilities
+    assert "grants:approve" in capabilities
 
 
 def test_query_requires_session(client: TestClient) -> None:
