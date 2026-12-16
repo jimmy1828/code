@@ -10,10 +10,10 @@ from datetime import datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth.policy_service import require_capability
 from app.core.errors import (
     InvalidParamError,
     NotFoundError,
-    PermissionDeniedError,
     RangeTooWideError,
     ScopeNotAllowedError,
 )
@@ -30,8 +30,6 @@ from app.shared.principal import Principal
 from app.shared.roles import GLOBAL_ROLES
 
 MAX_RANGE_DAYS = 90
-
-DIAGNOSE_ROLES = frozenset(GLOBAL_ROLES | {"dept_admin", "building_admin", "viewer"})
 
 GateReader = Callable[[AsyncSession, str], Awaitable[GateEvidence | None]]
 StatReader = Callable[[AsyncSession, str, datetime, datetime], Awaitable[WindowEvidence]]
@@ -89,11 +87,6 @@ class DiagnosisReport:
         return data
 
 
-def _require_read_role(principal: Principal) -> None:
-    if principal.role not in DIAGNOSE_ROLES:
-        raise PermissionDeniedError("无权执行故障归属判定")
-
-
 def _validate_window(start: datetime, end: datetime) -> None:
     if end <= start:
         raise InvalidParamError("结束时间必须晚于开始时间")
@@ -114,7 +107,13 @@ async def diagnose_gate(
     grant_checker: GrantChecker,
 ) -> DiagnosisReport:
     """对单个门点做故障归属判定；只读，不写业务数据。"""
-    _require_read_role(principal)
+    await require_capability(
+        session,
+        principal=principal,
+        resource="diagnose",
+        action="read",
+        message="无权执行故障归属判定",
+    )
     _validate_window(start, end)
 
     gate = await gate_reader(session, gate_id)

@@ -121,6 +121,24 @@ def _normalize(*, role: str, resource: str, action: str) -> tuple[str, str, str]
     return validate_policy(role=role.strip(), resource=resource.strip(), action=action.strip())
 
 
+async def require_capability(
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    resource: str,
+    action: str,
+    message: str,
+) -> None:
+    """按策略表判定角色能力，拒绝即抛 403。
+
+    策略表是角色能力的唯一事实来源，业务模块不再硬编码角色集合；
+    本函数只读不写审计，端点自身的 fail-closed 审计照常执行。
+    """
+    rules = await _load_rules(session)
+    if not is_allowed(_tuples(rules), role=principal.role, resource=resource, action=action):
+        raise PermissionDeniedError(message)
+
+
 async def capabilities_for(session: AsyncSession, role: str) -> list[str]:
     """当前角色的能力清单，供 /auth/me 下发前端做菜单/按钮显隐。
 

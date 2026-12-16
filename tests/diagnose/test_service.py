@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
+from tests.policy_stub import POLICY_ROWS, is_policy_sql
 
 from app.core.errors import (
     InvalidParamError,
@@ -16,6 +17,24 @@ from app.core.errors import (
 from app.modules.diagnose.rules import GateEvidence, ReconcileEvidence, WindowEvidence
 from app.modules.diagnose.service import DiagnosisReport, diagnose_gate
 from app.shared.principal import Principal
+
+
+class _PolicyResult:
+    def __init__(self, rows: list[tuple[object, ...]]) -> None:
+        self._rows = rows
+
+    def all(self) -> list[tuple[object, ...]]:
+        return list(self._rows)
+
+
+class _PolicySession:
+    """能力判定只查策略表，业务读取全部由替身完成，不触达业务表。"""
+
+    async def execute(self, stmt: Any, params: Any = None) -> _PolicyResult:
+        if is_policy_sql(str(stmt)):
+            return _PolicyResult(POLICY_ROWS)
+        raise AssertionError("服务单测不应访问业务表")
+
 
 START = datetime(2026, 12, 1, 0, 0, 0)
 END = datetime(2026, 12, 2, 0, 0, 0)
@@ -74,7 +93,7 @@ async def _run(
 ) -> DiagnosisReport:
     stub = readers or _Readers()
     return await diagnose_gate(
-        object(),  # type: ignore[arg-type]  # 假 Session 只透传给替身读取器
+        _PolicySession(),
         gate_id="LIB-MAIN",
         start=start,
         end=end,

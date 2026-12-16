@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from tests.policy_stub import POLICY_ROWS, is_policy_sql
 
 from app.audit.deps import Principal, get_audit_service, get_request_principal
 from app.auth.deps import get_current_principal
@@ -45,6 +46,8 @@ class _Session:
 
     async def execute(self, stmt: object, params: Any = None) -> _Result:
         sql = str(stmt)
+        if is_policy_sql(sql):
+            return _Result(POLICY_ROWS)
         if "FROM persons" in sql:
             return _Result([("2023010101", "张三", "D01")] if self.person else [])
         if "FROM auth_grant" in sql:

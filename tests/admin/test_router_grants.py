@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from tests.policy_stub import POLICY_ROWS, is_policy_sql
 
 from app.audit.deps import Principal, get_audit_service, get_request_principal
 from app.auth.deps import get_current_principal
@@ -71,6 +72,8 @@ class _Session:
 
     async def execute(self, stmt: object, params: dict[str, object] | None = None) -> _Result:
         sql = str(stmt)
+        if is_policy_sql(sql):
+            return _Result(POLICY_ROWS)
         if sql.startswith("INSERT INTO auth_grant"):
             self.inserted_id = 7
             return _Result(lastrowid=7)

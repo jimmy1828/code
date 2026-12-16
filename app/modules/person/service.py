@@ -15,13 +15,13 @@ from sqlalchemy.engine import Row
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth.policy_service import require_capability
 from app.core.errors import (
     AppError,
     GrantRequiredError,
     ImportRejectedError,
     InvalidParamError,
     NotFoundError,
-    PermissionDeniedError,
     ResultTooLargeError,
     ScopeNotAllowedError,
 )
@@ -58,17 +58,6 @@ _DEPT_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 _SOURCE_SYSTEM_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,32}$")
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S.%f"
 DATE_FORMAT = "%Y-%m-%d"
-
-READ_ROLES = frozenset(GLOBAL_ROLES | {"dept_admin", "viewer"})
-# 同意凭证属合规数据，默认仅全局角色 + 部门管理员可见；viewer 不可见。
-# 人脸引用状态定位为人员页状态列，按人员查询权限（READ_ROLES）开放。
-COMPLIANCE_ROLES = frozenset(GLOBAL_ROLES | {"dept_admin"})
-# 批量导出属高敏感操作：仅全局角色与部门管理员可发起，且必须另持导出授权单。
-EXPORT_ROLES = COMPLIANCE_ROLES
-# 人员主数据导入是写操作：仅系统管理员与安全管理员可执行，全程留痕。
-IMPORT_ROLES = frozenset({"sys_admin", "security_admin"})
-# 数据清洗会改写主数据，权限与导入一致；不支持按部门降权
-CLEANING_ROLES = IMPORT_ROLES
 
 CLEANING_ACTION_LABELS = {
     "trim": "去除首尾空白",
@@ -522,11 +511,6 @@ def _validate_paging(page: int, size: int) -> None:
         raise InvalidParamError(f"每页条数必须在 1 到 {MAX_PAGE_SIZE} 之间")
 
 
-def _require_read_role(principal: Principal) -> None:
-    if principal.role not in READ_ROLES:
-        raise PermissionDeniedError("无权查询人员信息")
-
-
 def name_masker(principal: Principal) -> Callable[[PersonView], bool]:
     """姓名可见性判定：列表、CSV 导出与详情共用，阈值只在 service 层。"""
     return lambda view: mask_name_for(principal, view.dept_id)
@@ -588,7 +572,9 @@ async def search_persons(
     size: int = DEFAULT_PAGE_SIZE,
 ) -> PersonPage:
     """按关键词检索人员，结果按数据范围裁剪；跨部门必须有授权单。"""
-    _require_read_role(principal)
+    await require_capability(
+        session, principal=principal, resource="person", action="read", message="无权查询人员信息"
+    )
     value = _validate_keyword(keyword)
     _validate_paging(page, size)
 
@@ -625,7 +611,9 @@ async def get_person_detail(
     grant_checker: GrantChecker,
 ) -> PersonDetail:
     """人员详情；不返回证件哈希、人脸特征值与任何行踪数据。"""
-    _require_read_role(principal)
+    await require_capability(
+        session, principal=principal, resource="person", action="read", message="无权查询人员信息"
+    )
     row = (await session.execute(_DETAIL_SQL, {"person_id": person_id})).first()
     if row is None:
         raise NotFoundError("人员不存在")
@@ -638,11 +626,6 @@ async def get_person_detail(
     if grant_id is None:
         raise ScopeNotAllowedError()
     return PersonDetail(person=view, grant_id=grant_id)
-
-
-def _require_compliance_role(principal: Principal) -> None:
-    if principal.role not in COMPLIANCE_ROLES:
-        raise PermissionDeniedError("无权查询合规数据")
 
 
 async def _authorize_person(
@@ -682,7 +665,9 @@ async def get_face_status(
     只返回引用状态与时间，`feature_ref` 明文与特征本体一律不出库。
     契约定位为人员页状态列，按人员查询权限开放，不额外收紧到合规角色。
     """
-    _require_read_role(principal)
+    await require_capability(
+        session, principal=principal, resource="person", action="read", message="无权查询人员信息"
+    )
     grant_id = await _authorize_person(
         session, person_id=person_id, principal=principal, grant_checker=grant_checker
     )
@@ -712,7 +697,13 @@ async def list_consents(
     size: int = DEFAULT_PAGE_SIZE,
 ) -> ConsentPage:
     """同意凭证列表；只追加表，撤回以新增行表达，历史永久保留。"""
-    _require_compliance_role(principal)
+    await require_capability(
+        session,
+        principal=principal,
+        resource="person",
+        action="consent",
+        message="无权查询合规数据",
+    )
     _validate_paging(page, size)
     grant_id = await _authorize_person(
         session, person_id=person_id, principal=principal, grant_checker=grant_checker
@@ -752,8 +743,9 @@ async def export_persons(
     这是红线 8 的强制约束，不做「本部门免授权」的放行。授权单若声明了 `max_rows`，
     实际导出条数不得超过该额度。姓名脱敏口径由路由层按角色决定。
     """
-    if principal.role not in EXPORT_ROLES:
-        raise PermissionDeniedError("无权导出人员数据")
+    await require_capability(
+        session, principal=principal, resource="person", action="export", message="无权导出人员数据"
+    )
     dept = dept_id.strip()
     if not _DEPT_PATTERN.match(dept):
         raise InvalidParamError("部门编码不合法")
@@ -790,7 +782,9 @@ async def validate_persons(
     单次最多扫描 `MAX_VALIDATION_ROWS` 行，超出即拒绝并提示缩小范围；
     问题清单在 service 层分页，避免一次返回过多行。
     """
-    _require_read_role(principal)
+    await require_capability(
+        session, principal=principal, resource="person", action="read", message="无权查询人员信息"
+    )
     _validate_paging(page, size)
 
     params: dict[str, object] = {}
@@ -846,11 +840,6 @@ async def validate_persons(
         size=size,
         issues=page_issues,
     )
-
-
-def _require_cleaning_role(principal: Principal) -> None:
-    if principal.role not in CLEANING_ROLES:
-        raise PermissionDeniedError("无权清洗人员数据")
 
 
 def _clean_dept(dept_id: str | None) -> str | None:
@@ -920,7 +909,9 @@ async def preview_person_cleaning(
     session: AsyncSession, *, principal: Principal, dept_id: str | None = None
 ) -> CleaningReport:
     """清洗预览：只读，返回可自动修复的变更与不可修复的问题计数。"""
-    _require_cleaning_role(principal)
+    await require_capability(
+        session, principal=principal, resource="person", action="import", message="无权清洗人员数据"
+    )
     dept = _clean_dept(dept_id)
     rows = await _load_cleaning_rows(session, dept_id=dept)
     plan = plan_cleaning(rows)
@@ -938,7 +929,9 @@ async def apply_person_cleaning(
 
     有问题的行整行跳过，不阻断其余行；更新只覆盖可确定性修复的列。
     """
-    _require_cleaning_role(principal)
+    await require_capability(
+        session, principal=principal, resource="person", action="import", message="无权清洗人员数据"
+    )
     dept = _clean_dept(dept_id)
     condition = "dataset=persons;op=cleaning" + (f";dept={dept}" if dept else "")
     try:
@@ -969,15 +962,20 @@ async def apply_person_cleaning(
 
 
 async def transform_persons(
-    content: bytes, *, principal: Principal, source_system: str = "dc_person"
+    session: AsyncSession,
+    content: bytes,
+    *,
+    principal: Principal,
+    source_system: str = "dc_person",
 ) -> TransformReport:
     """源系统人员数据转换预览：只读，返回契约化行数与问题清单，不落库。
 
     转换结果仅用于评估源数据能否进入 persons 契约，不返回任何字段原值；
     确认无误后由数据提供方按契约 CSV 走导入流程。
     """
-    if principal.role not in IMPORT_ROLES:
-        raise PermissionDeniedError("无权转换人员数据")
+    await require_capability(
+        session, principal=principal, resource="person", action="import", message="无权转换人员数据"
+    )
     source = source_system.strip()
     if not _SOURCE_SYSTEM_PATTERN.match(source):
         raise InvalidParamError("来源系统编码不合法")
@@ -1003,8 +1001,9 @@ async def reconcile_persons(
     source_system: str = "dc_person",
 ) -> ReconcileReport:
     """人员全量对账：申报条数 ↔ 库内条数，只返回计数与差异率，不读取人员字段。"""
-    if principal.role not in READ_ROLES:
-        raise PermissionDeniedError("无权对账人员数据")
+    await require_capability(
+        session, principal=principal, resource="person", action="read", message="无权对账人员数据"
+    )
     source = source_system.strip()
     if not _SOURCE_SYSTEM_PATTERN.match(source):
         raise InvalidParamError("来源系统编码不合法")
@@ -1044,8 +1043,9 @@ async def import_persons(
 
     任一行不合法即整批拒收；唯一标识冲突整批回滚；写入前记 ATTEMPT、提交后记 SUCCESS。
     """
-    if principal.role not in IMPORT_ROLES:
-        raise PermissionDeniedError("无权导入人员数据")
+    await require_capability(
+        session, principal=principal, resource="person", action="import", message="无权导入人员数据"
+    )
     try:
         rows = parse_persons_csv(content)
     except ImportRejectedError as exc:

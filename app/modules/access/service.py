@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth.policy_service import require_capability
 from app.core.errors import (
     InvalidParamError,
     NotFoundError,
@@ -196,6 +197,9 @@ async def query_by_person(
     page: int = 1,
     size: int = DEFAULT_PAGE_SIZE,
 ) -> QueryResult:
+    await require_capability(
+        session, principal=principal, resource="access", action="read", message="无权查询通行流水"
+    )
     _validate_window(start, end, page, size)
     person = await resolve_person(session, person_id)
     if person is None:
@@ -240,6 +244,9 @@ async def query_by_gate(
     page: int = 1,
     size: int = DEFAULT_PAGE_SIZE,
 ) -> QueryResult:
+    await require_capability(
+        session, principal=principal, resource="access", action="read", message="无权查询通行流水"
+    )
     _validate_window(start, end, page, size)
     gate = await get_gate_brief(session, gate_id)
     if gate is None:

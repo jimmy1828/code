@@ -20,6 +20,7 @@ from app.audit.router import build_router as build_audit_router
 from app.auth.deps import get_current_principal
 from app.auth.middleware import SessionMiddleware
 from app.auth.policy_router import build_router as build_policy_router
+from app.auth.policy_service import require_capability
 from app.auth.router import build_router as build_auth_router
 from app.auth.session import SessionStore, build_redis_store
 from app.core.config import get_settings
@@ -44,6 +45,7 @@ from app.modules.ops.scheduler import build_scheduler
 from app.modules.ops.service import list_reconcile_stats
 from app.modules.person.router import build_router as build_person_router
 from app.modules.person.service import get_person_brief as load_person_brief
+from app.shared.principal import Principal
 
 logger = logging.getLogger("gams")
 
@@ -109,6 +111,20 @@ async def read_reconcile_evidence(
         batch_count=len(stats),
         declared_total=sum(item.declared_count for item in stats),
         accepted_total=sum(item.accepted_count for item in stats),
+    )
+
+
+async def check_audit_read(session: AsyncSession, principal: Principal) -> None:
+    """审计查询能力判定：策略表在主库，审计只读实例上没有 casbin_rule。
+
+    主库会话由审计路由单独注入，不混入审计查询会话，审计库保持只读口径。
+    """
+    await require_capability(
+        session,
+        principal=principal,
+        resource="audit",
+        action="read",
+        message="仅审计管理员或系统管理员可查询审计日志",
     )
 
 
@@ -215,6 +231,7 @@ def create_app(session_store: SessionStore | None = None) -> FastAPI:
         build_audit_router(
             principal_dep=get_current_principal,
             audit_guard=require_audit("AUDIT_QUERY"),
+            capability_checker=check_audit_read,
         )
     )
     app.include_router(

@@ -13,6 +13,7 @@ from typing import Any, Protocol
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth.policy_service import require_capability
 from app.core.errors import (
     AuditUnavailableError,
     InvalidParamError,
@@ -34,8 +35,6 @@ GRANT_STATUS_REVOKED = 6
 GRANT_STATUSES = frozenset(
     {GRANT_STATUS_PENDING, GRANT_STATUS_APPROVED, GRANT_STATUS_REJECTED, 4, 5, GRANT_STATUS_REVOKED}
 )
-
-APPROVER_ROLES = frozenset({"sys_admin", "security_admin"})
 
 MAX_VALID_DAYS = 90
 MAX_SCOPE_TOKENS = 32
@@ -329,6 +328,13 @@ async def apply_grant(
     purpose: str | None = None,
 ) -> GrantView:
     """提交授权申请，初始状态为待审批。"""
+    await require_capability(
+        session,
+        principal=principal,
+        resource="grants",
+        action="apply",
+        message="无权提交授权申请",
+    )
     scope = normalize_scope(scope_dept)
     _validate_application(
         grant_type=grant_type,
@@ -390,8 +396,13 @@ async def _decide(
     status: int,
     note: str | None,
 ) -> GrantView:
-    if principal.role not in APPROVER_ROLES:
-        raise PermissionDeniedError("仅系统管理员或安全管理员可审批授权单")
+    await require_capability(
+        session,
+        principal=principal,
+        resource="grants",
+        action="approve",
+        message="仅系统管理员或安全管理员可审批授权单",
+    )
     if note is not None and len(note) > MAX_NOTE_LEN:
         raise InvalidParamError(f"审批意见不得超过 {MAX_NOTE_LEN} 字符")
 
@@ -535,8 +546,13 @@ async def list_pending_grants(
     size: int = DEFAULT_PAGE_SIZE,
 ) -> GrantPage:
     """待审批授权单，按创建时间正序（先到先审）；先成功写审计再返回。"""
-    if principal.role not in APPROVER_ROLES:
-        raise PermissionDeniedError("仅系统管理员或安全管理员可查看待审批授权单")
+    await require_capability(
+        session,
+        principal=principal,
+        resource="grants",
+        action="approve",
+        message="仅系统管理员或安全管理员可查看待审批授权单",
+    )
     if not 1 <= size <= MAX_PAGE_SIZE:
         raise InvalidParamError(f"每页条数必须在 1 到 {MAX_PAGE_SIZE} 之间")
 
@@ -566,10 +582,24 @@ async def _load(session: AsyncSession, grant_id: int) -> GrantView:
     return _view(row)
 
 
-def _ensure_owner_or_approver(principal: Principal, view: GrantView) -> None:
-    """本人可查看/撤销自己的授权单；审批角色可处理全部授权单。"""
-    if principal.user_id != view.applicant_id and principal.role not in APPROVER_ROLES:
-        raise PermissionDeniedError("仅申请人本人或审批角色可执行该操作")
+async def _ensure_owner_or_approver(
+    session: AsyncSession,
+    principal: Principal,
+    view: GrantView,
+    *,
+    resource: str,
+    action: str,
+) -> None:
+    """本人可查看/撤销自己的授权单；其余人按策略表中的审批类能力放行。"""
+    if principal.user_id == view.applicant_id:
+        return
+    await require_capability(
+        session,
+        principal=principal,
+        resource=resource,
+        action=action,
+        message="仅申请人本人或审批角色可执行该操作",
+    )
 
 
 async def get_grant(
@@ -581,7 +611,7 @@ async def get_grant(
 ) -> GrantView:
     """授权单详情：先成功写审计再返回（fail-closed）。"""
     view = await _load(session, grant_id)
-    _ensure_owner_or_approver(principal, view)
+    await _ensure_owner_or_approver(session, principal, view, resource="grants", action="approve")
 
     await _write_audit(
         audit,
@@ -609,7 +639,7 @@ async def revoke_grant(
         raise InvalidParamError(f"撤销原因不得超过 {MAX_NOTE_LEN} 字符")
 
     current = await _load(session, grant_id)
-    _ensure_owner_or_approver(principal, current)
+    await _ensure_owner_or_approver(session, principal, current, resource="grants", action="revoke")
     if current.status != GRANT_STATUS_APPROVED:
         raise InvalidParamError("仅已批准的授权单可撤销")
 
@@ -659,8 +689,13 @@ async def extend_grant(
     valid_to: datetime,
 ) -> GrantView:
     """延期已批准的授权单：只能延后不能缩短，延长后总有效期仍受上限约束。"""
-    if principal.role not in APPROVER_ROLES:
-        raise PermissionDeniedError("仅系统管理员或安全管理员可延期授权单")
+    await require_capability(
+        session,
+        principal=principal,
+        resource="grants",
+        action="extend",
+        message="仅系统管理员或安全管理员可延期授权单",
+    )
 
     current = await _load(session, grant_id)
     if current.status != GRANT_STATUS_APPROVED:

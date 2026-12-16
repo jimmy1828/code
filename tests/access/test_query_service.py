@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta
 
 import pytest
+from tests.policy_stub import POLICY_ROWS, is_policy_sql
 
 from app.audit.deps import Principal
 from app.core.errors import (
@@ -48,6 +49,8 @@ class _Session:
 
     async def execute(self, stmt: object, params: dict[str, object] | None = None) -> _Result:
         sql = str(stmt)
+        if is_policy_sql(sql):
+            return _Result(POLICY_ROWS)
         self.executed.append(params or {})
         if "FROM access_points WHERE gate_id" in sql:
             return _Result([self.gate] if self.gate else [])

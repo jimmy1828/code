@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta
 
 import pytest
+from tests.policy_stub import POLICY_ROWS, is_policy_sql
 
 from app.core.errors import (
     AuditUnavailableError,
@@ -92,6 +93,8 @@ class _Session:
 
     async def execute(self, stmt: object, params: dict[str, object] | None = None) -> _Result:
         sql = str(stmt)
+        if is_policy_sql(sql):
+            return _Result(POLICY_ROWS)
         self.executed.append((sql, params))
         if sql.startswith("INSERT INTO auth_grant"):
             return _Result(lastrowid=42)

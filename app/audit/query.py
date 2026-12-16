@@ -1,12 +1,14 @@
 """审计日志查询：只读元数据、分页返回。
 
 约定：
-- 审计查询仅对 audit_admin / sys_admin 开放（职责分离：审计独立于业务审批）；
+- 审计查询只对具备 `audit:read` 能力的角色开放（职责分离：审计独立于业务审批）；
+  本层不 import `app.auth`，能力判定回调由 `app.main` 注入；
 - 时间范围必填，跨度受配置阈值限制，禁止一次性全量拉取；
 - 过滤条件全部参数化，SQL 片段只由固定字符串拼接，不含任何用户输入；
 - 查询审计日志本身也写一条 `AUDIT_QUERY`，由路由层的 fail-closed 守卫执行。
 """
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -16,10 +18,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.deps import AuditRecorder
 from app.core.config import get_settings
-from app.core.errors import InvalidParamError, PermissionDeniedError, RangeTooWideError
+from app.core.errors import InvalidParamError, RangeTooWideError
 from app.shared.principal import Principal
 
-AUDIT_VIEW_ROLES = frozenset({"audit_admin", "sys_admin"})
+# 能力判定回调：读取主库策略表（审计库只读实例上没有 casbin_rule），由 main 注入
+CapabilityChecker = Callable[[AsyncSession, Principal], Awaitable[None]]
 
 DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 200
@@ -173,13 +176,14 @@ async def list_audit_logs(
     *,
     principal: Principal,
     audit: AuditRecorder,
+    capability_checker: CapabilityChecker,
+    policy_session: AsyncSession,
     query: AuditQuery,
     page: int = 1,
     size: int = DEFAULT_PAGE_SIZE,
 ) -> AuditLogPage:
     """按条件分页查询审计日志；先成功写审计再返回数据（fail-closed）。"""
-    if principal.role not in AUDIT_VIEW_ROLES:
-        raise PermissionDeniedError("仅审计管理员或系统管理员可查询审计日志")
+    await capability_checker(policy_session, principal)
     _validate(query, page, size)
 
     where, params = _clause(query)

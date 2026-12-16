@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from tests.policy_stub import POLICY_ROWS, is_policy_sql
 
 from app.audit.deps import get_audit_service, get_request_principal
 from app.auth.deps import get_current_principal
@@ -73,8 +74,11 @@ class _Session:
         self.params: list[dict[str, Any]] = []
 
     async def execute(self, stmt: object, params: Any = None) -> _Result:
-        self.calls.append(str(stmt))
+        sql = str(stmt)
+        self.calls.append(sql)
         self.params.append(params or {})
+        if is_policy_sql(sql):
+            return _Result(POLICY_ROWS)
         return _Result(self.rows)
 
     async def scalar(self, stmt: object, params: Any = None) -> Any:
@@ -82,7 +86,11 @@ class _Session:
 
 
 class _ForbiddenSession:
+    """除策略表外的数据库动作都视为越权：用于证明能力判定先于业务查询。"""
+
     async def execute(self, stmt: object, params: Any = None) -> Any:
+        if is_policy_sql(str(stmt)):
+            return _Result(POLICY_ROWS)
         raise AssertionError("越权请求不应访问数据库")
 
     async def scalar(self, stmt: object, params: Any = None) -> Any:
@@ -145,7 +153,7 @@ def test_validation_dept_admin_is_scoped_and_needs_no_grant(client: TestClient) 
 
     assert response.status_code == 200
     assert response.json()["data"]["issue_count"] == 0
-    assert session.params[0]["depts"] == ["D01"]
+    assert any(params.get("depts") == ["D01"] for params in session.params)
     assert not any("auth_grant" in sql for sql in session.calls), "巡检不因授权单扩大范围"
 
 

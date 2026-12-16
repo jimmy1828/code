@@ -37,6 +37,7 @@ SUPER_ROLE = "sys_admin"
 CAPABILITIES: frozenset[tuple[str, str]] = frozenset(
     {
         ("person", "read"),
+        ("person", "consent"),
         ("person", "export"),
         ("person", "import"),
         ("access", "read"),

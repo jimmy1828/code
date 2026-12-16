@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
+from tests.policy_stub import POLICY_ROWS, is_policy_sql
 
 from app.audit.deps import get_audit_service, get_request_principal
 from app.auth.deps import get_current_principal
@@ -26,6 +27,14 @@ def _csv(*rows: str) -> bytes:
     return ("\n".join((HEADER, *rows)) + "\n").encode("utf-8")
 
 
+class _Result:
+    def __init__(self, rows: list[tuple[object, ...]]) -> None:
+        self._rows = rows
+
+    def all(self) -> list[tuple[object, ...]]:
+        return list(self._rows)
+
+
 class _Session:
     def __init__(self, *, conflict: bool = False) -> None:
         self.conflict = conflict
@@ -33,10 +42,14 @@ class _Session:
         self.committed = False
         self.rolled_back = False
 
-    async def execute(self, stmt: object, params: Any = None) -> None:
-        self.executed.append((str(stmt), params))
+    async def execute(self, stmt: object, params: Any = None) -> _Result:
+        sql = str(stmt)
+        if is_policy_sql(sql):
+            return _Result(POLICY_ROWS)
+        self.executed.append((sql, params))
         if self.conflict:
             raise IntegrityError("INSERT INTO persons", {}, Exception("duplicate"))
+        return _Result([])
 
     async def commit(self) -> None:
         self.committed = True
@@ -46,7 +59,11 @@ class _Session:
 
 
 class _ForbiddenSession:
-    async def execute(self, stmt: object, params: Any = None) -> None:
+    """除策略表外的数据库动作都视为越权：导入前必须完成能力判定。"""
+
+    async def execute(self, stmt: object, params: Any = None) -> Any:
+        if is_policy_sql(str(stmt)):
+            return _Result(POLICY_ROWS)
         raise AssertionError("越权请求不应写库")
 
     async def commit(self) -> None:

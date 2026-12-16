@@ -16,9 +16,11 @@ from app.audit.query import (
     DEFAULT_PAGE_SIZE,
     MAX_PAGE_SIZE,
     AuditQuery,
+    CapabilityChecker,
     list_audit_logs,
 )
 from app.audit.read_db import get_audit_read_session
+from app.core.db import get_session
 from app.core.response import ok
 from app.shared.principal import Principal
 from app.shared.time import LOCAL_TZ
@@ -39,7 +41,12 @@ def _trace_id(request: Request) -> str | None:
     return str(value) if value is not None else None
 
 
-def build_router(*, principal_dep: PrincipalDep, audit_guard: AuditGuard) -> APIRouter:
+def build_router(
+    *,
+    principal_dep: PrincipalDep,
+    audit_guard: AuditGuard,
+    capability_checker: CapabilityChecker,
+) -> APIRouter:
     router = APIRouter(prefix="/api/v1/audit", tags=["audit"])
 
     @router.get("/logs")
@@ -48,6 +55,7 @@ def build_router(*, principal_dep: PrincipalDep, audit_guard: AuditGuard) -> API
         principal: Annotated[Principal, Depends(principal_dep)],
         audit: Annotated[AuditRecorder, Depends(audit_guard)],
         session: Annotated[AsyncSession, Depends(get_audit_read_session)],
+        policy_session: Annotated[AsyncSession, Depends(get_session)],
         start: Annotated[datetime, Query(description="起始时间（含），Asia/Shanghai")],
         end: Annotated[datetime, Query(description="截止时间（不含），Asia/Shanghai")],
         user_id: Annotated[str | None, Query(max_length=64, description="操作人账号")] = None,
@@ -64,6 +72,8 @@ def build_router(*, principal_dep: PrincipalDep, audit_guard: AuditGuard) -> API
             session,
             principal=principal,
             audit=audit,
+            capability_checker=capability_checker,
+            policy_session=policy_session,
             query=AuditQuery(
                 start=_local(start),
                 end=_local(end),

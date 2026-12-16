@@ -248,6 +248,7 @@ def build_router(
         request: Request,
         principal: Annotated[Principal, Depends(get_current_principal)],
         audit: Annotated[AuditRecorder, Depends(require_audit("QUERY", purpose="TRACE"))],
+        session: Annotated[AsyncSession, Depends(get_session)],
         file: Annotated[UploadFile, File(description="源系统人员导出 CSV，UTF-8")],
         source_system: Annotated[
             str, Query(min_length=1, max_length=32, description="源系统编码，缺省 dc_person")
@@ -258,7 +259,7 @@ def build_router(
         content = await file.read(MAX_IMPORT_BYTES + 1)
         try:
             report = await transform_persons(
-                content, principal=principal, source_system=source_system
+                session, content, principal=principal, source_system=source_system
             )
         except AppError:
             await audit.record(result_cnt=0, query_cond=condition)

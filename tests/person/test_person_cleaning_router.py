@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
+from tests.policy_stub import POLICY_ROWS, is_policy_sql
 
 from app.audit.deps import get_audit_service, get_request_principal
 from app.auth.deps import get_current_principal
@@ -81,8 +82,11 @@ class _Session:
         self.params: list[Any] = []
 
     async def execute(self, stmt: object, params: Any = None) -> _Result:
-        self.calls.append(str(stmt))
+        sql = str(stmt)
+        self.calls.append(sql)
         self.params.append(params or {})
+        if is_policy_sql(sql):
+            return _Result(POLICY_ROWS)
         return _Result(self.rows)
 
 
@@ -101,7 +105,11 @@ class _ApplySession(_Session):
         self.rolled_back = False
 
     async def execute(self, stmt: object, params: Any = None) -> _Result:
-        self.calls.append(str(stmt))
+        sql = str(stmt)
+        self.calls.append(sql)
+        if is_policy_sql(sql):
+            self.params.append({})
+            return _Result(POLICY_ROWS)
         if isinstance(params, list):
             self.params.append(params)
             if self.fail_update:
@@ -118,7 +126,11 @@ class _ApplySession(_Session):
 
 
 class _ForbiddenSession:
+    """除策略表外的数据库动作都视为越权：用于证明能力判定先于业务操作。"""
+
     async def execute(self, stmt: object, params: Any = None) -> Any:
+        if is_policy_sql(str(stmt)):
+            return _Result(POLICY_ROWS)
         raise AssertionError("越权请求不应访问数据库")
 
     async def commit(self) -> None:
@@ -194,7 +206,7 @@ def test_preview_dept_filter_is_passed_down(client: TestClient) -> None:
     response = client.get(CLEANING_URL, params={"dept_id": "D01"})
 
     assert response.status_code == 200
-    assert session.params[0]["dept_id"] == "D01"
+    assert any(params.get("dept_id") == "D01" for params in session.params)
     assert "dept=D01" in audit.entries[0].query_cond
 
 
@@ -262,8 +274,8 @@ def test_apply_updates_cleanable_rows_and_records_attempt_success(client: TestCl
 
     assert session.committed is True
     assert session.rolled_back is False
-    assert len(session.calls) == 2
-    update_params = session.params[1]
+    assert len([sql for sql in session.calls if not is_policy_sql(sql)]) == 2
+    update_params = session.params[-1]
     assert isinstance(update_params, list) and len(update_params) == 1
     row = update_params[0]
     assert row["person_id"] == "P001"
@@ -285,7 +297,7 @@ def test_apply_without_changes_skips_update(client: TestClient) -> None:
 
     assert response.status_code == 200
     assert response.json()["data"]["updated_persons"] == 0
-    assert len(session.calls) == 1
+    assert len([sql for sql in session.calls if not is_policy_sql(sql)]) == 1
     assert session.committed is False
     assert [entry.outcome for entry in audit.entries] == ["SUCCESS"]
     assert audit.entries[0].result_cnt == 0

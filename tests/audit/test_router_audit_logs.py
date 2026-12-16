@@ -5,10 +5,12 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from tests.policy_stub import POLICY_ROWS, is_policy_sql
 
 from app.audit.deps import Principal, get_audit_service, get_request_principal
 from app.audit.read_db import get_audit_read_session
 from app.auth.deps import get_current_principal
+from app.core.db import get_session
 from app.core.errors import ErrorCode
 from app.main import app
 
@@ -53,6 +55,15 @@ class _Session:
         return _Result(self.rows)
 
 
+class _PolicySession:
+    """主库策略会话：审计查询的能力判定只查 `casbin_rule`。"""
+
+    async def execute(self, stmt: object, params: Any = None) -> _Result:
+        if is_policy_sql(str(stmt)):
+            return _Result(POLICY_ROWS)
+        raise AssertionError(f"策略会话不应执行其他 SQL: {stmt}")
+
+
 class _AuditService:
     def __init__(self, *, fail: bool = False) -> None:
         self.fail = fail
@@ -85,6 +96,7 @@ def _override(
         app.dependency_overrides[get_current_principal] = lambda: principal
         app.dependency_overrides[get_request_principal] = lambda: principal
     app.dependency_overrides[get_audit_read_session] = lambda: session
+    app.dependency_overrides[get_session] = lambda: _PolicySession()
     app.dependency_overrides[get_audit_service] = lambda: audit
 
 

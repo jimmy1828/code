@@ -69,12 +69,26 @@ def _query(**overrides: object) -> AuditQuery:
     return AuditQuery(**base)  # type: ignore[arg-type]
 
 
+async def _allow(session: object, principal: Principal) -> None:
+    """能力判定替身：放行。"""
+
+
+async def _deny(session: object, principal: Principal) -> None:
+    """能力判定替身：拒绝（模拟策略表未授予 audit:read）。"""
+    raise PermissionDeniedError("仅审计管理员或系统管理员可查询审计日志")
+
+
+POLICY_SESSION = object()  # type: ignore[var-annotated]  # 判定已由替身接管，不触达主库
+
+
 async def test_denies_non_audit_role() -> None:
     with pytest.raises(PermissionDeniedError):
         await list_audit_logs(
             _Session(),  # type: ignore[arg-type]
             principal=Principal("u1", "dept_admin"),
             audit=_Audit(),  # type: ignore[arg-type]
+            capability_checker=_deny,
+            policy_session=POLICY_SESSION,  # type: ignore[arg-type]
             query=_query(),
         )
 
@@ -85,6 +99,8 @@ async def test_rejects_inverted_range() -> None:
             _Session(),  # type: ignore[arg-type]
             principal=Principal("a1", "audit_admin"),
             audit=_Audit(),  # type: ignore[arg-type]
+            capability_checker=_allow,
+            policy_session=POLICY_SESSION,  # type: ignore[arg-type]
             query=_query(start=NOW, end=NOW),
         )
 
@@ -95,6 +111,8 @@ async def test_rejects_range_beyond_limit() -> None:
             _Session(),  # type: ignore[arg-type]
             principal=Principal("a1", "audit_admin"),
             audit=_Audit(),  # type: ignore[arg-type]
+            capability_checker=_allow,
+            policy_session=POLICY_SESSION,  # type: ignore[arg-type]
             query=_query(start=NOW - timedelta(days=90), end=NOW),
         )
 
@@ -105,6 +123,8 @@ async def test_rejects_bad_page_size() -> None:
             _Session(),  # type: ignore[arg-type]
             principal=Principal("a1", "sys_admin"),
             audit=_Audit(),  # type: ignore[arg-type]
+            capability_checker=_allow,
+            policy_session=POLICY_SESSION,  # type: ignore[arg-type]
             query=_query(),
             size=999,
         )
@@ -117,6 +137,8 @@ async def test_filters_are_parameterized_and_audit_written() -> None:
         session,  # type: ignore[arg-type]
         principal=Principal("a1", "audit_admin"),
         audit=audit,  # type: ignore[arg-type]
+        capability_checker=_allow,
+        policy_session=POLICY_SESSION,  # type: ignore[arg-type]
         query=_query(user_id="u1", action="QUERY", outcome="SUCCESS", grant_id=7),
         page=2,
         size=10,
@@ -148,5 +170,7 @@ async def test_audit_failure_blocks_data() -> None:
             _Session(rows=[_row()], total=1),  # type: ignore[arg-type]
             principal=Principal("a1", "audit_admin"),
             audit=_Audit(fail=True),  # type: ignore[arg-type]
+            capability_checker=_allow,
+            policy_session=POLICY_SESSION,  # type: ignore[arg-type]
             query=_query(),
         )

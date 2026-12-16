@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from tests.policy_stub import POLICY_ROWS, is_policy_sql
 
 from app.audit.deps import get_audit_service, get_request_principal
 from app.auth.deps import get_current_principal
@@ -84,6 +85,8 @@ class _Session:
     async def execute(self, stmt: object, params: Any = None) -> _Result:
         sql = str(stmt)
         self.params.append(params or {})
+        if is_policy_sql(sql):
+            return _Result(POLICY_ROWS)
         if "FROM face_ref" in sql:
             return _Result([] if self.face is None else [self.face])
         if "FROM consent" in sql:
@@ -104,9 +107,11 @@ class _Session:
 
 
 class _ForbiddenSession:
-    """任何数据库动作都视为越权：用于证明角色判定先于查库。"""
+    """除策略表外的数据库动作都视为越权：用于证明能力判定先于业务查询。"""
 
-    async def execute(self, stmt: object, params: Any = None) -> Any:
+    async def execute(self, stmt: object, params: Any = None) -> _Result:
+        if is_policy_sql(str(stmt)):
+            return _Result(POLICY_ROWS)
         raise AssertionError("越权请求不应访问数据库")
 
     async def scalar(self, stmt: object, params: Any = None) -> Any:

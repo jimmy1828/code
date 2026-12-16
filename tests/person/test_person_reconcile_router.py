@@ -4,6 +4,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from tests.policy_stub import POLICY_ROWS, is_policy_sql
 
 from app.audit.deps import get_audit_service, get_request_principal
 from app.auth.deps import get_current_principal
@@ -22,6 +23,14 @@ def _csv(*rows: str) -> bytes:
     return ("\ufeff" + "\n".join([HEADER, *rows])).encode("utf-8")
 
 
+class _Result:
+    def __init__(self, rows: list[tuple[object, ...]]) -> None:
+        self._rows = rows
+
+    def all(self) -> list[tuple[object, ...]]:
+        return list(self._rows)
+
+
 class _Session:
     def __init__(self, count: int) -> None:
         self.count = count
@@ -32,6 +41,8 @@ class _Session:
         return self.count
 
     async def execute(self, stmt: object, params: Any = None) -> Any:
+        if is_policy_sql(str(stmt)):
+            return _Result(POLICY_ROWS)
         raise AssertionError("对账只做标量计数，不应读取明细")
 
 
@@ -40,6 +51,8 @@ class _ForbiddenSession:
         raise AssertionError("越权请求不应访问数据库")
 
     async def execute(self, stmt: object, params: Any = None) -> Any:
+        if is_policy_sql(str(stmt)):
+            return _Result(POLICY_ROWS)
         raise AssertionError("越权请求不应访问数据库")
 
 
@@ -84,7 +97,7 @@ def test_reconcile_reports_counts_and_audits(client: TestClient) -> None:
     assert data["diff"] == 1
     assert data["diff_ratio"] == pytest.approx(1 / 3)
     assert data["alert"] is True
-    assert session.params[0] == {"source_system": "dc_person"}
+    assert {"source_system": "dc_person"} in session.params
     assert audit.entries[0].action == "QUERY"
     assert audit.entries[0].result_cnt == 2
     assert "op=reconcile" in audit.entries[0].query_cond

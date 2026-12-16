@@ -18,12 +18,12 @@ from typing import Any, Protocol
 from sqlalchemy import Select, bindparam, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.auth.policy_service import require_capability
 from app.core.db import get_session_factory
 from app.core.errors import (
     IngestRejectedError,
     InvalidParamError,
     NotFoundError,
-    PermissionDeniedError,
 )
 from app.modules.ops.models import IngestBatch, IngestQueue
 from app.modules.ops.partitions import ensure_month_partition
@@ -385,9 +385,6 @@ async def record_rejected_report(
 QUEUE_STATUS_PENDING = 1
 QUEUE_STATUS_FAILED = 4
 
-OPS_READ_ROLES = frozenset({"sys_admin", "security_admin", "audit_admin"})
-OPS_RETRY_ROLES = frozenset({"sys_admin", "security_admin"})
-
 BATCH_STATUS_TEXT: dict[int, str] = {
     1: "待校验",
     2: "校验中",
@@ -560,9 +557,14 @@ async def _fetch_batch(session: AsyncSession, batch_id: str) -> BatchView | None
     return _view_batch(row) if row is not None else None
 
 
-def _require_read_role(principal: Principal) -> None:
-    if principal.role not in OPS_READ_ROLES:
-        raise PermissionDeniedError("仅系统管理员、安全管理员或审计管理员可查询接入批次")
+async def _require_read_capability(session: AsyncSession, principal: Principal) -> None:
+    await require_capability(
+        session,
+        principal=principal,
+        resource="ops",
+        action="read",
+        message="仅系统管理员、安全管理员或审计管理员可查询接入批次",
+    )
 
 
 async def list_ingest_batches(
@@ -577,7 +579,7 @@ async def list_ingest_batches(
     size: int = BATCH_PAGE_SIZE,
 ) -> BatchPage:
     """分页查询接入批次；先成功写审计再返回（fail-closed）。"""
-    _require_read_role(principal)
+    await _require_read_capability(session, principal)
     if status is not None and status not in BATCH_STATUS_TEXT:
         raise InvalidParamError("批次状态取值不合法")
     if not 1 <= size <= BATCH_MAX_PAGE_SIZE:
@@ -617,7 +619,7 @@ async def get_ingest_batch(
     batch_id: str,
 ) -> BatchView:
     """按批次号查询详情；不存在时也先留痕再抛 404。"""
-    _require_read_role(principal)
+    await _require_read_capability(session, principal)
     view = await _fetch_batch(session, batch_id)
     if view is None:
         await audit.record(result_cnt=0, target_id=batch_id)
@@ -635,8 +637,13 @@ async def retry_ingest_batch(
     batch_id: str,
 ) -> BatchView:
     """把失败批次重新置为待处理；提交前记 ATTEMPT、提交后补记 SUCCESS。"""
-    if principal.role not in OPS_RETRY_ROLES:
-        raise PermissionDeniedError("仅系统管理员或安全管理员可重试接入批次")
+    await require_capability(
+        session,
+        principal=principal,
+        resource="ops",
+        action="retry",
+        message="仅系统管理员或安全管理员可重试接入批次",
+    )
 
     row = (
         await session.execute(

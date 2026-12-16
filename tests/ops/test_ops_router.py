@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from tests.policy_stub import POLICY_ROWS, is_policy_sql
 
 from app.audit.deps import get_audit_service, get_request_principal
 from app.auth.deps import get_current_principal
@@ -64,9 +65,11 @@ class _Result:
 
 
 class _ForbiddenSession:
-    """403 用例专用：任何 SQL / 事务动作都视为越权副作用。"""
+    """403 用例专用：除策略表外的 SQL 与事务动作都视为越权副作用。"""
 
     async def execute(self, stmt: object, params: Any = None) -> _Result:
+        if is_policy_sql(str(stmt)):
+            return _Result(POLICY_ROWS)
         raise AssertionError(f"403 请求不应执行 SQL: {stmt}")
 
     async def scalar(self, stmt: object, params: Any = None) -> int:
@@ -96,6 +99,8 @@ class _Session:
 
     async def execute(self, stmt: object, params: Any = None) -> _Result:
         sql = str(stmt)
+        if is_policy_sql(sql):
+            return _Result(POLICY_ROWS)
         if sql.startswith("UPDATE ingest_queue"):
             return _Result(rowcount=1)
         if "FROM ingest_queue" in sql:
