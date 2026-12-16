@@ -28,6 +28,35 @@ export interface PersonPage {
   grant_id?: number
 }
 
+export interface PersonFace {
+  person_id: string
+  has_record: boolean
+  status: number | null
+  status_label: string
+  feature_version: number | null
+  captured_at: string | null
+  source_system: string | null
+  updated_at: string | null
+}
+
+export interface PersonConsent {
+  consent_id: number
+  purpose_code: string
+  purpose_label: string
+  consent_at: string
+  withdraw_at: string | null
+  active: boolean
+  evidence_ref: string
+}
+
+export interface PersonConsentPage {
+  total: number
+  page: number
+  size: number
+  items: PersonConsent[]
+  grant_id?: number
+}
+
 export interface AccessRecordItem {
   person_id: string
   gate_id: string

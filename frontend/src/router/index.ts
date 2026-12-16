@@ -15,7 +15,8 @@ export interface MenuRoute {
   path: string
   title: string
   capability: string
-  component: RouteRecordRaw['component']
+  /** 路由组件；菜单项必须直接可挂载，不接受重定向记录 */
+  component: NonNullable<RouteRecordRaw['component']>
 }
 
 // 菜单、路由、面包屑的唯一来源：菜单由本数组按能力过滤生成
