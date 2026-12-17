@@ -79,6 +79,7 @@ export default defineConfig(({ mode }) => {
         'element-plus/es/components/tag/style/css',
         'element-plus/es/components/descriptions/style/css',
         'element-plus/es/components/descriptions-item/style/css',
+        'element-plus/es/components/upload/style/css',
         'element-plus/es/components/message/style/css',
       ],
     },

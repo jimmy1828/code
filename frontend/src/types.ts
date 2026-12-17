@@ -57,6 +57,84 @@ export interface PersonConsentPage {
   grant_id?: number
 }
 
+export interface PersonImportResult {
+  dataset: string
+  total: number
+  written: number
+}
+
+export interface PersonValidationIssue {
+  person_id: string
+  field: string
+  reason: string
+  severity: string
+}
+
+export interface PersonValidationReport {
+  dataset: string
+  scanned: number
+  invalid_persons: number
+  issue_count: number
+  page: number
+  size: number
+  issues: PersonValidationIssue[]
+}
+
+export interface PersonCleaningChange {
+  person_id: string
+  field: string
+  action: string
+  action_label: string
+}
+
+export interface PersonCleaningIssue {
+  person_id: string
+  field: string
+  reason: string
+}
+
+export interface PersonCleaningReport {
+  dataset: string
+  applied: boolean
+  scanned: number
+  cleanable_persons: number
+  cleanable_fields: number
+  updated_persons: number
+  skipped_persons: number
+  issue_count: number
+  issues_truncated: boolean
+  issues: PersonCleaningIssue[]
+  changes_truncated: boolean
+  changes: PersonCleaningChange[]
+}
+
+export interface PersonTransformIssue {
+  line: number
+  field: string
+  reason: string
+}
+
+export interface PersonTransformReport {
+  dataset: string
+  total_rows: number
+  transformed: number
+  skipped: number
+  issue_count: number
+  issues_truncated: boolean
+  issues: PersonTransformIssue[]
+}
+
+export interface PersonReconcileReport {
+  dataset: string
+  source_system: string
+  declared_rows: number
+  db_rows: number
+  diff: number
+  diff_ratio: number
+  threshold: number
+  alert: boolean
+}
+
 export interface AccessRecordItem {
   person_id: string
   gate_id: string

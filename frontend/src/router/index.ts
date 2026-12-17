@@ -34,6 +34,12 @@ export const menuRoutes: MenuRoute[] = [
     component: () => import('@/views/PersonsView.vue'),
   },
   {
+    path: '/person-data',
+    title: '人员数据治理',
+    capability: 'person:read',
+    component: () => import('@/views/PersonDataView.vue'),
+  },
+  {
     path: '/diagnose',
     title: '故障归属判定',
     capability: 'diagnose:read',
