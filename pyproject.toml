@@ -71,7 +71,8 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
-addopts = "-q"
+# 覆盖率门禁随 pytest 常驻：源范围取 [tool.coverage.run]，低于 fail_under 直接失败
+addopts = "-q --cov --cov-report=term-missing"
 
 [tool.coverage.run]
 source = ["app", "ingest"]
@@ -79,6 +80,8 @@ omit = ["app/main.py", "migrations/*"]
 
 [tool.coverage.report]
 exclude_lines = ["pragma: no cover", "if TYPE_CHECKING:"]
+precision = 2
+fail_under = 70
 
 [tool.importlinter]
 root_packages = ["app", "ingest"]

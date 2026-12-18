@@ -56,7 +56,8 @@ uv run ruff check .            # 静态检查
 uv run ruff format --check .
 uv run mypy app ingest         # 严格类型检查
 uv run lint-imports            # 模块边界
-uv run pytest                  # 单元测试（整体≥70%，auth/audit≥90%）
+uv run pytest                  # 单元测试（自带覆盖率，整体低于 70% 即失败）
+uv run coverage report --include="app/auth/*,app/audit/*" --fail-under=90   # auth/audit 覆盖率门禁（需先跑 pytest）
 uv run pip-audit               # 依赖漏洞
 docker compose -f deploy/docker-compose.dev.yml up -d   # 本地 MySQL/Redis
 ```
