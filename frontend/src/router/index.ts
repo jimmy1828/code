@@ -36,7 +36,8 @@ export const menuRoutes: MenuRoute[] = [
   {
     path: '/person-data',
     title: '人员数据治理',
-    capability: 'person:read',
+    // 该页主体是导出/导入/清洗，只读角色不展示入口；页内区块仍按各自能力码二次收窄
+    capability: 'person:export',
     component: () => import('@/views/PersonDataView.vue'),
   },
   {
