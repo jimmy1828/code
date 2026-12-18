@@ -58,6 +58,8 @@ uv run mypy app ingest         # 严格类型检查
 uv run lint-imports            # 模块边界
 uv run pytest                  # 单元测试（自带覆盖率，整体低于 70% 即失败）
 uv run coverage report --include="app/auth/*,app/audit/*" --fail-under=90   # auth/audit 覆盖率门禁（需先跑 pytest）
+cd frontend && npm test        # 前端单元测试（vitest：http 解包 / auth store / 路由能力守卫）
+cd frontend && npm run build   # 前端类型检查（vue-tsc）与打包
 uv run pip-audit               # 依赖漏洞
 docker compose -f deploy/docker-compose.dev.yml up -d   # 本地 MySQL/Redis
 ```
