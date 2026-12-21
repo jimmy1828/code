@@ -89,5 +89,43 @@ async def test_ensure_partitions_swallows_errors(monkeypatch: pytest.MonkeyPatch
     def _boom() -> Any:
         raise RuntimeError("no db")
 
-    monkeypatch.setattr(scheduler_module, "get_session_factory", _boom)
+    monkeypatch.setattr(scheduler_module, "get_ddl_session_factory", _boom)
     await scheduler_module.ensure_upcoming_partitions()
+
+
+async def test_ensure_partitions_uses_ddl_account(monkeypatch: pytest.MonkeyPatch) -> None:
+    """分区 DDL 必须走迁移账号（gams_app 仅有 DML），且启动即会执行一次。"""
+    executed: list[str] = []
+
+    class _Session:
+        async def scalar(self, stmt: Any, params: Any = None) -> int:
+            return 0
+
+        async def execute(self, stmt: Any, params: Any = None) -> None:
+            executed.append(str(stmt))
+
+        async def commit(self) -> None:
+            pass
+
+    class _Factory:
+        def __call__(self) -> Any:
+            session = _Session()
+
+            class _Ctx:
+                async def __aenter__(self) -> _Session:
+                    return session
+
+                async def __aexit__(self, *exc: object) -> bool:
+                    return False
+
+            return _Ctx()
+
+    monkeypatch.setattr(scheduler_module, "get_ddl_session_factory", lambda: _Factory())
+    await scheduler_module.ensure_upcoming_partitions()
+
+    assert len(executed) == 2
+    assert all("REORGANIZE PARTITION pmax" in sql for sql in executed)
+
+    scheduler = build_scheduler()
+    assert scheduler.get_job(JOB_PARTITION) is not None
+    assert scheduler.get_job(JOB_PARTITION).next_run_time is not None

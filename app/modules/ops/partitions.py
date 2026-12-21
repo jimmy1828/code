@@ -9,6 +9,8 @@ from datetime import date
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.db import get_ddl_session_factory
+
 _TABLE = "access_records"
 
 
@@ -56,3 +58,10 @@ async def ensure_month_partition(session: AsyncSession, year: int, month: int) -
     await session.execute(text(ddl))
     await session.commit()
     return True
+
+
+async def ensure_month_partition_ddl(year: int, month: int) -> bool:
+    """用迁移账号（具备 DDL）预建分区；应用账号 gams_app 仅有 DML 权限。"""
+    factory = get_ddl_session_factory()
+    async with factory() as session:
+        return await ensure_month_partition(session, year, month)

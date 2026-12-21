@@ -25,8 +25,25 @@ def get_engine() -> AsyncEngine:
     )
 
 
+@lru_cache(maxsize=1)
+def get_ddl_engine() -> AsyncEngine:
+    """DDL 专用引擎：使用迁移账号（具备 DDL），应用账号仅 DML 无法执行分区变更。"""
+    settings = get_settings()
+    return create_async_engine(
+        settings.db_url_migration,
+        pool_pre_ping=True,
+        pool_recycle=1800,
+        pool_size=2,
+        max_overflow=2,
+    )
+
+
 def get_session_factory() -> async_sessionmaker[AsyncSession]:
     return async_sessionmaker(get_engine(), expire_on_commit=False, autoflush=False)
+
+
+def get_ddl_session_factory() -> async_sessionmaker[AsyncSession]:
+    return async_sessionmaker(get_ddl_engine(), expire_on_commit=False, autoflush=False)
 
 
 async def get_session() -> AsyncIterator[AsyncSession]:

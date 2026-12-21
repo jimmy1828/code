@@ -2,7 +2,7 @@
 
 边界（AGENTS §2-5）：本模块不 import app.modules.access 的 ORM 模型，
 对 access_records 只使用参数化 executemany（规则 §2-4）；
-批次状态维护使用本模块的 IngestBatch。分区维护复用 partitions.ensure_month_partition。
+批次状态维护使用本模块的 IngestBatch。分区维护复用 partitions.ensure_month_partition_ddl。
 
 幂等：uk_src(source_system, raw_row_id, access_time) 命中时 ON DUPLICATE KEY UPDATE id = id
 不产生变更，重复条数由 rowcount 差值统计；已完成的批次再次投递直接跳过。
@@ -26,7 +26,7 @@ from app.core.errors import (
     NotFoundError,
 )
 from app.modules.ops.models import IngestBatch, IngestQueue
-from app.modules.ops.partitions import ensure_month_partition
+from app.modules.ops.partitions import ensure_month_partition_ddl, partition_exists
 from app.shared.principal import Principal
 from app.shared.time import now_local
 
@@ -259,9 +259,11 @@ async def apply_report(
                 skipped=True,
             )
 
-        # 分区必须先于写入；DDL 在 MySQL 中隐式提交，故放在业务事务之前
+        # 分区必须先于写入；DDL 在 MySQL 中隐式提交，且应用账号仅有 DML，
+        # 故缺失分区时用迁移账号单独建，避免污染业务事务
         for year, month in _months(rows):
-            await ensure_month_partition(session, year, month)
+            if not await partition_exists(session, year, month):
+                await ensure_month_partition_ddl(year, month)
 
         batch = await _write_batch_row(session, report, existing=existing)
         try:

@@ -12,7 +12,7 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 from app.core.config import get_settings
-from app.core.db import get_session_factory
+from app.core.db import get_ddl_session_factory
 from app.modules.ops.partitions import ensure_month_partition, partition_name
 from app.modules.ops.queue import STATUS_FAILED, process_pending
 from app.modules.ops.scanner import scan_staging_once
@@ -66,7 +66,8 @@ def _upcoming_months(today: date) -> list[tuple[int, int]]:
 
 async def ensure_upcoming_partitions() -> None:
     try:
-        factory = get_session_factory()
+        # 分区变更属于 DDL，应用账号 gams_app 仅有 DML，必须走迁移账号
+        factory = get_ddl_session_factory()
         async with factory() as session:
             for year, month in _upcoming_months(now_local().date()):
                 if await ensure_month_partition(session, year, month):
@@ -98,6 +99,8 @@ def build_scheduler() -> AsyncIOScheduler:
     scheduler.add_job(
         ensure_upcoming_partitions,
         trigger=CronTrigger(hour=PARTITION_CHECK_HOUR, minute=0, timezone=LOCAL_TZ),
+        # 启动即执行一次：新部署或跨月重启时立即补齐当月/下月分区，不依赖 01:00 定时
+        next_run_time=now_local(),
         id=JOB_PARTITION,
         replace_existing=True,
         max_instances=1,

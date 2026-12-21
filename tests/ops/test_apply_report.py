@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from app.core.errors import IngestRejectedError, InvalidParamError
+from app.modules.ops import service as service_module
 from app.modules.ops.service import (
     STATUS_DONE,
     STATUS_REJECTED,
@@ -236,3 +237,26 @@ async def test_record_rejected_ignores_malformed_report(tmp_path: Path) -> None:
 
     assert await record_rejected_report(path, session_factory=_factory(session)) is False
     assert session.committed is False
+
+
+async def test_missing_partition_is_created_with_ddl_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = _Session()
+    created: list[tuple[int, int]] = []
+
+    async def _missing(stmt: Any, params: Any = None) -> int:
+        return 0
+
+    async def _ensure(year: int, month: int) -> bool:
+        created.append((year, month))
+        return True
+
+    monkeypatch.setattr(session, "scalar", _missing)
+    monkeypatch.setattr(service_module, "ensure_month_partition_ddl", _ensure)
+    report_path = _write_batch(tmp_path)
+
+    result = await apply_report(report_path, session_factory=_factory(session))
+
+    assert result.inserted_count == 2
+    assert created == [(2026, 11)]

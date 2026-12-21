@@ -246,6 +246,26 @@ def test_build_context_excludes_secrets_and_artifacts() -> None:
     assert "deploy/.env" in _text(ROOT / ".gitignore")
 
 
+def test_app_and_migrate_do_not_receive_root_credentials() -> None:
+    """长驻 app 容器不得持有数据库 root 口令，否则可绕过审计库只追加约束。"""
+    services = _services()
+    for name in ("app", "migrate"):
+        service = services[name]
+        assert "env_file" not in service, name
+        env = service["environment"]
+        assert isinstance(env, dict) and env, name
+        assert not [key for key in env if key.startswith("GAMS_PROD_")], name
+        # 分区 DDL 需要迁移账号连接串
+        assert env["GAMS_DB_URL_MIGRATION"].startswith("${"), name
+
+
+def test_staging_volume_follows_configured_path() -> None:
+    volumes = _services()["app"]["volumes"]
+    # 宿主机与容器内路径都跟随 GAMS_INGEST_STAGING_DIR，且只读挂载
+    staging = "${GAMS_INGEST_STAGING_DIR:-/data/gams/staging}"
+    assert any(item == f"{staging}:{staging}:ro" for item in volumes), volumes
+
+
 def test_runtime_acceptance_covers_audit_guarantees() -> None:
     script = _text(DEPLOY / "scripts" / "prod-acceptance-check.sh")
     assert "set -euo pipefail" in script
