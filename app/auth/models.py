@@ -5,7 +5,7 @@
 - 当前只存 `p`（角色 → 资源 → 动作）行，`g` 继承列保留但未启用。
 """
 
-from sqlalchemy import BigInteger, String
+from sqlalchemy import BigInteger, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.shared.db import Base
@@ -13,6 +13,7 @@ from app.shared.db import Base
 
 class CasbinRule(Base):
     __tablename__ = "casbin_rule"
+    __table_args__ = (UniqueConstraint("ptype", "v0", "v1", "v2", name="uq_casbin_rule_ptype"),)
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     ptype: Mapped[str] = mapped_column(String(16), nullable=False, comment="策略类型，当前仅 p")

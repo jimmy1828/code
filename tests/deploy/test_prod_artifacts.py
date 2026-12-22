@@ -169,6 +169,16 @@ def test_nginx_sets_baseline_security_headers() -> None:
     assert "Referrer-Policy no-referrer" in conf
 
 
+def test_nginx_image_installs_gams_conf_as_default_server() -> None:
+    """Dockerfile 的 COPY 不支持 :ro 后缀，写错会生成 default.conf:ro 导致站点配置不生效。"""
+    dockerfile = _text(DEPLOY / "nginx" / "Dockerfile")
+    copy_lines = [
+        line.strip() for line in dockerfile.splitlines() if line.strip().startswith("COPY ")
+    ]
+    assert any(line.endswith("/etc/nginx/conf.d/default.conf") for line in copy_lines), copy_lines
+    assert not [line for line in copy_lines if line.endswith(":ro")], copy_lines
+
+
 @pytest.mark.parametrize("path", [AUDIT_INIT_DEV, AUDIT_INIT_PROD], ids=["dev", "prod"])
 def test_audit_table_covers_orm_columns(path: Path) -> None:
     assert set(AuditLog.__table__.columns.keys()) <= _audit_columns(_text(path))
@@ -278,3 +288,7 @@ def test_runtime_acceptance_covers_audit_guarantees() -> None:
         "client_ip",
     ):
         assert marker in script, marker
+    # 注入 Redis 会话后必须带 Cookie 请求，否则所有查询都会 401
+    assert "Cookie: ${session_cookie}=${TOKEN}" in script
+    assert "http_code_as_session" in script
+    assert "http_status_as_session" in script

@@ -19,5 +19,5 @@ RUN npm run build
 # ---------- 运行阶段 ----------
 FROM nginx:1.27-alpine
 
-COPY deploy/nginx/gams.conf /etc/nginx/conf.d/default.conf:ro
+COPY deploy/nginx/gams.conf /etc/nginx/conf.d/default.conf
 COPY --from=web-builder /web/dist /usr/share/nginx/html

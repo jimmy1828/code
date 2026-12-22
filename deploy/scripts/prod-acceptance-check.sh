@@ -154,6 +154,17 @@ http_status() {
   curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "$1" || true
 }
 
+# 带临时注入会话的请求（session_cookie / TOKEN 在验收第 6 段注入后可用）
+http_code_as_session() {
+  curl -sS -o "$2" -w '%{http_code}' --max-time 10 \
+    -H "Cookie: ${session_cookie}=${TOKEN}" "$1" || true
+}
+
+http_status_as_session() {
+  curl -sS -o /dev/null -w '%{http_code}' --max-time 10 \
+    -H "Cookie: ${session_cookie}=${TOKEN}" "$1" || true
+}
+
 # ---------------------------------------------------------------- 0. 配置前置
 info "校验部署配置：$ENV_FILE"
 
@@ -330,7 +341,7 @@ redis_cli SET "gams:session:$TOKEN" \
   EX 600 >/dev/null
 pass "注入临时会话（sys_admin，10 分钟后过期）"
 
-query_code="$(http_code "$API_BASE/api/v1/ops/ingest/batches?page=1&size=1" "$TMP/query.json")"
+query_code="$(http_code_as_session "$API_BASE/api/v1/ops/ingest/batches?page=1&size=1" "$TMP/query.json")"
 [[ $query_code == "200" ]] || fail "带会话查询批次失败：HTTP $query_code"
 grep -q '"data"' "$TMP/query.json" || fail "查询响应缺少 data"
 pass "带会话可正常查询运维批次"
@@ -347,6 +358,7 @@ AUDIT_STOPPED=1
 compose stop mysql-audit >/dev/null
 
 closed_code="$(curl -sS -o "$TMP/closed.json" -w '%{http_code}' --max-time 30 \
+  -H "Cookie: ${session_cookie}=${TOKEN}" \
   "$API_BASE/api/v1/ops/ingest/batches?page=1&size=1" || true)"
 if [[ $closed_code =~ ^5 ]]; then
   grep -q '"code"' "$TMP/closed.json" || fail "fail-closed 响应不是统一包裹结构"
@@ -367,7 +379,7 @@ pass "审计库已恢复"
 
 recovered=0
 for _ in $(seq 1 24); do
-  if [[ $(http_status "$API_BASE/api/v1/ops/ingest/batches?page=1&size=1") == "200" ]]; then
+  if [[ $(http_status_as_session "$API_BASE/api/v1/ops/ingest/batches?page=1&size=1") == "200" ]]; then
     recovered=1
     break
   fi
