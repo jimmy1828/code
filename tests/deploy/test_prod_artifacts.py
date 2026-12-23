@@ -292,3 +292,22 @@ def test_runtime_acceptance_covers_audit_guarantees() -> None:
     assert "Cookie: ${session_cookie}=${TOKEN}" in script
     assert "http_code_as_session" in script
     assert "http_status_as_session" in script
+
+
+@pytest.mark.parametrize(
+    "script_name",
+    ["prod-acceptance-check.sh", "p0-8-integration-check.sh"],
+)
+def test_acceptance_scripts_use_utf8mb4_for_chinese_seed_data(script_name: str) -> None:
+    script = _text(DEPLOY / "scripts" / script_name)
+    assert "mysql-main mysql --default-character-set=utf8mb4" in script
+    assert "mysql-audit mysql --default-character-set=utf8mb4" in script
+
+
+def test_p0_8_integration_check_is_repeatable_and_checks_seed_encoding() -> None:
+    script = _text(DEPLOY / "scripts" / "p0-8-integration-check.sh")
+    # raw_row_id 是流水幂等键，前缀必须按 RUN_ID 变化，否则历史数据会导致重跑写入 0 条
+    for prefix in ("P08V", "P08X", "P08R", "P08S"):
+        assert f'"{prefix}${{RUN_ID}}"' in script
+    # 中文种子必须按 utf8mb4 正确落库，而不是只断言 ID/计数
+    assert "name='P0-8联调甲'" in script

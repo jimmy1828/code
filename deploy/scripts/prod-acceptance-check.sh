@@ -64,18 +64,18 @@ trap cleanup EXIT
 
 main_sql() {
   compose exec -T -e "MYSQL_PWD=${GAMS_PROD_MAIN_ROOT_PW:?deploy/.env 缺少 GAMS_PROD_MAIN_ROOT_PW}" \
-    mysql-main mysql -uroot -N -B gams "$@"
+    mysql-main mysql --default-character-set=utf8mb4 -uroot -N -B gams "$@"
 }
 
 audit_sql() {
   compose exec -T -e "MYSQL_PWD=${GAMS_PROD_AUDIT_ROOT_PW:?deploy/.env 缺少 GAMS_PROD_AUDIT_ROOT_PW}" \
-    mysql-audit mysql -uroot -N -B gams_audit "$@"
+    mysql-audit mysql --default-character-set=utf8mb4 -uroot -N -B gams_audit "$@"
 }
 
 audit_sql_as() {
   local user=$1 pw=$2
   shift 2
-  compose exec -T -e "MYSQL_PWD=$pw" mysql-audit mysql -u"$user" -N -B gams_audit "$@"
+  compose exec -T -e "MYSQL_PWD=$pw" mysql-audit mysql --default-character-set=utf8mb4 -u"$user" -N -B gams_audit "$@"
 }
 
 redis_cli() {

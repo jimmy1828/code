@@ -55,12 +55,12 @@ compose() { docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"; }
 
 main_sql() {
   compose exec -T -e "MYSQL_PWD=${GAMS_PROD_MAIN_ROOT_PW:?deploy/.env 缺少 GAMS_PROD_MAIN_ROOT_PW}" \
-    mysql-main mysql -uroot -N -B gams "$@"
+    mysql-main mysql --default-character-set=utf8mb4 -uroot -N -B gams "$@"
 }
 
 audit_sql() {
   compose exec -T -e "MYSQL_PWD=${GAMS_PROD_AUDIT_ROOT_PW:?deploy/.env 缺少 GAMS_PROD_AUDIT_ROOT_PW}" \
-    mysql-audit mysql -uroot -N -B gams_audit "$@"
+    mysql-audit mysql --default-character-set=utf8mb4 -uroot -N -B gams_audit "$@"
 }
 
 redis_cli() {
@@ -254,7 +254,11 @@ VALUES
    'dc_library', NOW(3), NOW(3)),
   ('P0T08P002', 'P0T08S002', 'P0-8联调乙', 'D08', 'P0-8联调学院', 1, 1,
    'dc_library', NOW(3), NOW(3))
-ON DUPLICATE KEY UPDATE person_id = VALUES(person_id);
+ON DUPLICATE KEY UPDATE
+  student_no = VALUES(student_no),
+  name = VALUES(name),
+  dept_id = VALUES(dept_id),
+  dept_name = VALUES(dept_name);
 
 DELETE FROM person_alias
  WHERE source_system = 'dc_library'
@@ -275,13 +279,15 @@ VALUES
 ON DUPLICATE KEY UPDATE gate_id = gate_id;
 SQL
 pass "种子数据就绪"
+assert_sql "种子中文按 utf8mb4 正确落库" \
+  "SELECT COUNT(*) FROM persons WHERE person_id='P0T08P001' AND name='P0-8联调甲' AND dept_name='P0-8联调学院'" 1
 
 SETTLE="$(settle_seconds)"
 [[ "$SETTLE" =~ ^[0-9]+$ ]] || fail "读取 settle 配置失败：$SETTLE"
 info "扫描静默期 ${SETTLE}s"
 
 # ---------------------------------------------------------------- 3. 正常批次
-make_csv "$WORKDIR/valid.csv" P08V P0T08C001 P0T08C002 人脸识别
+make_csv "$WORKDIR/valid.csv" "P08V${RUN_ID}" P0T08C001 P0T08C002 人脸识别
 make_manifest "$WORKDIR/valid.json" "$BATCH_VALID"
 run_ingest "$WORKDIR/valid.csv" "$WORKDIR/valid.json" "$BATCH_VALID" 0
 pass "有效批次 ingest 通过校验"
@@ -310,7 +316,7 @@ assert_sql "重复扫描后流水仍为 2 条" \
 pass "重复扫描幂等"
 
 # ---------------------------------------------------------------- 4. 整批拒收
-make_csv "$WORKDIR/bad.csv" P08X P0T08C001 P0T08C002 指纹
+make_csv "$WORKDIR/bad.csv" "P08X${RUN_ID}" P0T08C001 P0T08C002 指纹
 make_manifest "$WORKDIR/bad.json" "$BATCH_BAD"
 run_ingest "$WORKDIR/bad.csv" "$WORKDIR/bad.json" "$BATCH_BAD" 2
 pass "无效批次 ingest 返回退出码 2"
@@ -359,7 +365,7 @@ grep -q '"queue"' "$WORKDIR/detail.json" || fail "详情缺少 queue 字段"
 pass "批次详情结构正确"
 
 # ---------------------------------------------------------------- 6. 失败重试
-make_csv "$WORKDIR/retry.csv" P08R P0T08C001 P0T08C002 校园卡
+make_csv "$WORKDIR/retry.csv" "P08R${RUN_ID}" P0T08C001 P0T08C002 校园卡
 make_manifest "$WORKDIR/retry.json" "$BATCH_RETRY"
 run_ingest "$WORKDIR/retry.csv" "$WORKDIR/retry.json" "$BATCH_RETRY" 0
 
@@ -416,7 +422,7 @@ wait_audit "查询审计已落库" \
   "SELECT COUNT(*) >= 1 FROM audit_log WHERE action='QUERY' AND user_id='p0-8-check'" 1 30
 
 # ---------------------------------------------------------------- 7. 崩溃自愈
-make_csv "$WORKDIR/stale.csv" P08S P0T08C001 P0T08C002 二维码
+make_csv "$WORKDIR/stale.csv" "P08S${RUN_ID}" P0T08C001 P0T08C002 二维码
 make_manifest "$WORKDIR/stale.json" "$BATCH_STALE"
 run_ingest "$WORKDIR/stale.csv" "$WORKDIR/stale.json" "$BATCH_STALE" 0
 
