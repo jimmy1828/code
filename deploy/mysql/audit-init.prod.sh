@@ -10,6 +10,14 @@ set -euo pipefail
 : "${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD 未设置}"
 : "${GAMS_PROD_AUDIT_WRITER_PW:?GAMS_PROD_AUDIT_WRITER_PW 未设置}"
 : "${GAMS_PROD_AUDIT_READER_PW:?GAMS_PROD_AUDIT_READER_PW 未设置}"
+WRITER_CLIENT_HOST="${GAMS_AUDIT_WRITER_CLIENT_HOST:-%}"
+READER_CLIENT_HOST="${GAMS_AUDIT_READER_CLIENT_HOST:-%}"
+case "$WRITER_CLIENT_HOST" in
+  *[!A-Za-z0-9.%:_-]*) echo "GAMS_AUDIT_WRITER_CLIENT_HOST 含非法字符" >&2; exit 1 ;;
+esac
+case "$READER_CLIENT_HOST" in
+  *[!A-Za-z0-9.%:_-]*) echo "GAMS_AUDIT_READER_CLIENT_HOST 含非法字符" >&2; exit 1 ;;
+esac
 
 mysql --protocol=socket -uroot -p"${MYSQL_ROOT_PASSWORD}" <<SQL
 CREATE DATABASE IF NOT EXISTS gams_audit
@@ -36,11 +44,11 @@ CREATE TABLE IF NOT EXISTS audit_log (
   KEY idx_target_time (target_id, occurred_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE USER IF NOT EXISTS 'audit_writer'@'%' IDENTIFIED BY '${GAMS_PROD_AUDIT_WRITER_PW}';
-GRANT INSERT ON gams_audit.audit_log TO 'audit_writer'@'%';
+CREATE USER IF NOT EXISTS 'audit_writer'@'${WRITER_CLIENT_HOST}' IDENTIFIED BY '${GAMS_PROD_AUDIT_WRITER_PW}';
+GRANT INSERT ON gams_audit.audit_log TO 'audit_writer'@'${WRITER_CLIENT_HOST}';
 
-CREATE USER IF NOT EXISTS 'audit_reader'@'%' IDENTIFIED BY '${GAMS_PROD_AUDIT_READER_PW}';
-GRANT SELECT ON gams_audit.audit_log TO 'audit_reader'@'%';
+CREATE USER IF NOT EXISTS 'audit_reader'@'${READER_CLIENT_HOST}' IDENTIFIED BY '${GAMS_PROD_AUDIT_READER_PW}';
+GRANT SELECT ON gams_audit.audit_log TO 'audit_reader'@'${READER_CLIENT_HOST}';
 
 FLUSH PRIVILEGES;
 

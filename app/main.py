@@ -64,7 +64,7 @@ async def resolve_person(session: AsyncSession, person_id: str) -> AccessPersonB
 async def resolve_persons(
     session: AsyncSession, keyword: str, limit: int
 ) -> list[AccessPersonBrief]:
-    """跨模块适配：按人员ID/姓名/学号/工号/单位名解析匹配人员。"""
+    """跨模块适配：按人员ID/姓名/学号/工号/单位名模糊解析匹配人员。"""
     briefs = await search_person_briefs(session, keyword, limit)
     return [AccessPersonBrief(item.person_id, item.name, item.dept_id) for item in briefs]
 

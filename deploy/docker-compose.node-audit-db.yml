@@ -1,0 +1,60 @@
+# 审计库节点编排：mysql-audit（独立机器，与主库物理隔离）
+# 真实三机部署在本节点执行：
+#   docker compose -p gams-audit-db --env-file deploy/.env -f deploy/docker-compose.node-audit-db.yml up -d
+# 单机模拟三节点见 deploy/docker-compose.sim.yml（此时绑定 10.77.0.1:13307）
+#
+# 说明：
+#   - 默认只绑定 127.0.0.1，真实部署通过 GAMS_AUDIT_DB_BIND_IP 绑定本机内网地址并配合防火墙限制来源
+#   - 首次初始化时通过 GAMS_AUDIT_WRITER_CLIENT_HOST / GAMS_AUDIT_READER_CLIENT_HOST
+#     限制账号来源（默认 %，真实部署建议填应用节点内网 IP）
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  mysql-audit:
+    image: mysql:8.0.36
+    container_name: gams-mysql-audit
+    restart: unless-stopped
+    logging: *logging
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - gams-audit-internal
+    ports:
+      - "${GAMS_AUDIT_DB_BIND_IP:-127.0.0.1}:${GAMS_AUDIT_DB_PORT:-3306}:3306"
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --default-time-zone=+08:00
+      - --max_connections=50
+      - --innodb_buffer_pool_size=256M
+    environment:
+      MYSQL_ROOT_PASSWORD: ${GAMS_PROD_AUDIT_ROOT_PW:?deploy/.env 必须设置 GAMS_PROD_AUDIT_ROOT_PW}
+      MYSQL_DATABASE: gams_audit
+      GAMS_PROD_AUDIT_WRITER_PW: ${GAMS_PROD_AUDIT_WRITER_PW:?deploy/.env 必须设置 GAMS_PROD_AUDIT_WRITER_PW}
+      GAMS_PROD_AUDIT_READER_PW: ${GAMS_PROD_AUDIT_READER_PW:?deploy/.env 必须设置 GAMS_PROD_AUDIT_READER_PW}
+      GAMS_AUDIT_WRITER_CLIENT_HOST: ${GAMS_AUDIT_WRITER_CLIENT_HOST:-%}
+      GAMS_AUDIT_READER_CLIENT_HOST: ${GAMS_AUDIT_READER_CLIENT_HOST:-%}
+    volumes:
+      - gams-audit-data:/var/lib/mysql
+      # 首次启动建表、建只写/只读账号、建只追加触发器
+      - ./mysql/audit-init.prod.sh:/docker-entrypoint-initdb.d/10-audit-init.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\""]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+
+networks:
+  gams-audit-internal:
+    ipam:
+      config:
+        - subnet: 10.79.0.0/24
+
+volumes:
+  gams-audit-data:

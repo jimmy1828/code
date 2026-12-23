@@ -1,0 +1,19 @@
+# 单机三节点模拟：在一台 Ubuntu 上用独立网络与端口模拟
+#   应用节点（nginx/app/migrate/redis） / 主库节点（mysql-main） / 审计库节点（mysql-audit）
+# 三个角色各自使用独立 Docker 网络，应用通过应用网络网关 10.77.0.1:13306 / 13307 访问两个库，
+# 与真实三机部署时通过主库机/审计机内网 IP 访问的拓扑一致。
+#
+# 使用前在 deploy/.env 中设置：
+#   GAMS_DB_URL / GAMS_DB_URL_MIGRATION 指向 10.77.0.1:13306
+#   GAMS_AUDIT_DB_URL / GAMS_AUDIT_READ_DB_URL 指向 10.77.0.1:13307
+#   GAMS_MAIN_DB_BIND_IP=10.77.0.1 GAMS_MAIN_DB_PORT=13306
+#   GAMS_AUDIT_DB_BIND_IP=10.77.0.1 GAMS_AUDIT_DB_PORT=13307
+#
+# 启动：
+#   docker compose --env-file deploy/.env -f deploy/docker-compose.sim.yml up -d --build
+name: gams
+
+include:
+  - docker-compose.node-app.yml
+  - docker-compose.node-main-db.yml
+  - docker-compose.node-audit-db.yml

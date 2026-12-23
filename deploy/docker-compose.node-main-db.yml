@@ -1,0 +1,61 @@
+# 主库节点编排：mysql-main（独立机器，3306 只对应用节点内网开放）
+# 真实三机部署在本节点执行：
+#   docker compose -p gams-main-db --env-file deploy/.env -f deploy/docker-compose.node-main-db.yml up -d
+# 单机模拟三节点见 deploy/docker-compose.sim.yml（此时绑定 10.77.0.1:13306）
+#
+# 说明：
+#   - 默认只绑定 127.0.0.1，真实部署通过 GAMS_MAIN_DB_BIND_IP 绑定本机内网地址并配合防火墙限制来源
+#   - 首次初始化时通过 GAMS_MAIN_APP_CLIENT_HOST / GAMS_MAIN_DDL_CLIENT_HOST
+#     限制账号来源（默认 %，真实部署建议填应用节点内网 IP）
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  mysql-main:
+    image: mysql:8.0.36
+    container_name: gams-mysql-main
+    restart: unless-stopped
+    logging: *logging
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - gams-main-internal
+    ports:
+      - "${GAMS_MAIN_DB_BIND_IP:-127.0.0.1}:${GAMS_MAIN_DB_PORT:-3306}:3306"
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --default-time-zone=+08:00
+      # 以下参数按服务器规格调整
+      - --max_connections=300
+      - --innodb_buffer_pool_size=1G
+    environment:
+      MYSQL_ROOT_PASSWORD: ${GAMS_PROD_MAIN_ROOT_PW:?deploy/.env 必须设置 GAMS_PROD_MAIN_ROOT_PW}
+      MYSQL_DATABASE: gams
+      GAMS_PROD_MAIN_APP_PW: ${GAMS_PROD_MAIN_APP_PW:?deploy/.env 必须设置 GAMS_PROD_MAIN_APP_PW}
+      GAMS_PROD_MAIN_DDL_PW: ${GAMS_PROD_MAIN_DDL_PW:?deploy/.env 必须设置 GAMS_PROD_MAIN_DDL_PW}
+      GAMS_MAIN_APP_CLIENT_HOST: ${GAMS_MAIN_APP_CLIENT_HOST:-%}
+      GAMS_MAIN_DDL_CLIENT_HOST: ${GAMS_MAIN_DDL_CLIENT_HOST:-%}
+    volumes:
+      - gams-main-data:/var/lib/mysql
+      # 首次启动创建 gams_app（仅 DML）与 gams_ddl（迁移账号），口令来自环境变量
+      - ./mysql/main-init.prod.sh:/docker-entrypoint-initdb.d/10-main-init.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\""]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+
+networks:
+  gams-main-internal:
+    ipam:
+      config:
+        - subnet: 10.78.0.0/24
+
+volumes:
+  gams-main-data:

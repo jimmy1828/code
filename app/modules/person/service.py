@@ -498,20 +498,21 @@ def _escape_like(value: str) -> str:
 async def search_person_briefs(
     session: AsyncSession, keyword: str, limit: int
 ) -> list[PersonBrief]:
-    """按人员ID/学号/工号精确匹配、姓名/单位名模糊匹配解析人员，供跨模块只读检索。"""
+    """按人员ID/学号/工号/姓名/单位名模糊匹配解析人员，供跨模块只读检索。"""
     value = keyword.strip()
     if not value:
         return []
     stmt = text(
         "SELECT person_id, name, dept_id FROM persons "
-        "WHERE person_id = :kw OR student_no = :kw OR staff_no = :kw "
-        "OR name LIKE :pattern ESCAPE '!' OR dept_name LIKE :pattern ESCAPE '!' "
+        "WHERE person_id LIKE :pattern ESCAPE '!' "
+        "OR student_no LIKE :pattern ESCAPE '!' "
+        "OR staff_no LIKE :pattern ESCAPE '!' "
+        "OR name LIKE :pattern ESCAPE '!' "
+        "OR dept_name LIKE :pattern ESCAPE '!' "
         "ORDER BY person_id LIMIT :limit"
     )
     rows = (
-        await session.execute(
-            stmt, {"kw": value, "pattern": f"%{_escape_like(value)}%", "limit": limit}
-        )
+        await session.execute(stmt, {"pattern": f"%{_escape_like(value)}%", "limit": limit})
     ).all()
     return [PersonBrief(person_id=row[0], name=row[1], dept_id=row[2]) for row in rows]
 
