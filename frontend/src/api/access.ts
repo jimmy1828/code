@@ -9,11 +9,14 @@ export interface AccessQuery {
   size: number
 }
 
-export function queryByPerson(personId: string, query: AccessQuery): Promise<AccessResult> {
-  return http.get<AccessResult>(
-    `/api/v1/access/records/by-person/${encodeURIComponent(personId)}`,
-    { ...query },
-  )
+export function queryByPersonKeyword(
+  keyword: string,
+  query: AccessQuery,
+): Promise<AccessResult> {
+  return http.post<AccessResult>('/api/v1/access/records/person-search', {
+    keyword,
+    ...query,
+  })
 }
 
 export function queryByGate(gateId: string, query: AccessQuery): Promise<AccessResult> {

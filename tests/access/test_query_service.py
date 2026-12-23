@@ -13,11 +13,13 @@ from app.core.errors import (
     ScopeNotAllowedError,
 )
 from app.modules.access.service import (
+    MAX_MATCHED_PERSONS,
     MAX_PAGE_SIZE,
     GateBrief,
     PersonBrief,
     query_by_gate,
     query_by_person,
+    query_by_person_keyword,
 )
 
 NOW = datetime(2026, 12, 1, 12, 0, 0)
@@ -76,6 +78,20 @@ async def _no_grant(session: object, user_id: str, targets: frozenset[str]) -> i
 
 async def _grant(session: object, user_id: str, targets: frozenset[str]) -> int | None:
     return 88
+
+
+async def _resolve_persons(session: object, keyword: str, limit: int) -> list[PersonBrief]:
+    return [PersonBrief("2023010101", "张三", "D01"), PersonBrief("2023010102", "李四", "D01")][
+        :limit
+    ]
+
+
+async def _resolve_none(session: object, keyword: str, limit: int) -> list[PersonBrief]:
+    return []
+
+
+async def _resolve_many(session: object, keyword: str, limit: int) -> list[PersonBrief]:
+    return [PersonBrief(f"P{index:04d}", "张三", "D01") for index in range(MAX_MATCHED_PERSONS + 1)]
 
 
 _RECORD = ("2023010101", "LIB-MAIN", "图书馆正门", NOW, 1, 2, 0, None, "dc_library")
@@ -173,6 +189,94 @@ async def test_cross_dept_with_grant_records_grant_id() -> None:
     )
 
     assert result.grant_id == 88
+
+
+async def test_keyword_too_short_rejected() -> None:
+    session = _Session()
+    with pytest.raises(InvalidParamError):
+        await query_by_person_keyword(
+            session,  # type: ignore[arg-type]
+            keyword="张",
+            start=NOW - timedelta(days=1),
+            end=NOW,
+            principal=Principal("u1", "sys_admin"),
+            resolve_persons=_resolve_none,
+            grant_checker=_no_grant,
+        )
+
+
+async def test_keyword_no_match_returns_empty() -> None:
+    session = _Session()
+    result = await query_by_person_keyword(
+        session,  # type: ignore[arg-type]
+        keyword="不存在",
+        start=NOW - timedelta(days=1),
+        end=NOW,
+        principal=Principal("u1", "sys_admin"),
+        resolve_persons=_resolve_none,
+        grant_checker=_no_grant,
+    )
+
+    assert result.total == 0
+    assert result.items == []
+    assert "persons" not in result.to_dict()
+
+
+async def test_keyword_too_many_persons_rejected() -> None:
+    session = _Session()
+    with pytest.raises(InvalidParamError):
+        await query_by_person_keyword(
+            session,  # type: ignore[arg-type]
+            keyword="大学",
+            start=NOW - timedelta(days=1),
+            end=NOW,
+            principal=Principal("u1", "sys_admin"),
+            resolve_persons=_resolve_many,
+            grant_checker=_no_grant,
+        )
+
+
+async def test_keyword_same_dept_masks_matched_names() -> None:
+    session = _Session(records=[_RECORD], total=2)
+    result = await query_by_person_keyword(
+        session,  # type: ignore[arg-type]
+        keyword="计算机学院",
+        start=NOW - timedelta(days=1),
+        end=NOW + timedelta(days=1),
+        principal=Principal("u1", "dept_admin", dept_ids=("D01",)),
+        resolve_persons=_resolve_persons,
+        grant_checker=_no_grant,
+    )
+
+    data = result.to_dict()
+    assert data["total"] == 2  # type: ignore[index]
+    assert [item["name"] for item in data["persons"]] == ["张*", "李*"]  # type: ignore[index]
+    assert result.grant_id is None
+
+
+async def test_keyword_cross_dept_requires_grant() -> None:
+    session = _Session(records=[_RECORD], total=2)
+    with pytest.raises(ScopeNotAllowedError):
+        await query_by_person_keyword(
+            session,  # type: ignore[arg-type]
+            keyword="计算机学院",
+            start=NOW - timedelta(days=1),
+            end=NOW,
+            principal=Principal("u1", "dept_admin", dept_ids=("D02",)),
+            resolve_persons=_resolve_persons,
+            grant_checker=_no_grant,
+        )
+
+    granted = await query_by_person_keyword(
+        session,  # type: ignore[arg-type]
+        keyword="计算机学院",
+        start=NOW - timedelta(days=1),
+        end=NOW,
+        principal=Principal("u1", "dept_admin", dept_ids=("D02",)),
+        resolve_persons=_resolve_persons,
+        grant_checker=_grant,
+    )
+    assert granted.grant_id == 88
 
 
 async def test_gate_scope_enforced_by_building() -> None:

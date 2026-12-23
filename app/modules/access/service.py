@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,6 +26,9 @@ from app.shared.roles import GLOBAL_ROLES
 MAX_RANGE_DAYS = 90
 MAX_PAGE_SIZE = 200
 DEFAULT_PAGE_SIZE = 50
+MIN_KEYWORD_LEN = 2
+MAX_KEYWORD_LEN = 64
+MAX_MATCHED_PERSONS = 500
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S.%f"
 
 _RECORD_SELECT = (
@@ -54,6 +57,16 @@ _GATE_COUNT_SQL = text(
 _GATE_INFO_SQL = text(
     "SELECT gate_id, gate_name, building_id FROM access_points WHERE gate_id = :gate_id"
 )
+# 按人员信息（ID/姓名/工号/单位名）解析出的人员集合查询流水，IN 列表使用 expanding 绑定
+_PERSONS_RECORDS_SQL = text(
+    _RECORD_SELECT
+    + "WHERE r.person_id IN :person_ids AND r.access_time >= :start AND r.access_time < :end "
+    "ORDER BY r.access_time DESC LIMIT :limit OFFSET :offset"
+).bindparams(bindparam("person_ids", expanding=True))
+_PERSONS_COUNT_SQL = text(
+    "SELECT COUNT(*) FROM access_records r "
+    "WHERE r.person_id IN :person_ids AND r.access_time >= :start AND r.access_time < :end"
+).bindparams(bindparam("person_ids", expanding=True))
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +99,7 @@ class QueryResult:
     grant_id: int | None
     person: PersonBrief | None = None
     gate: GateBrief | None = None
+    persons: tuple[PersonBrief, ...] = ()
 
     def to_dict(self, *, mask_name: bool = True) -> dict[str, object]:
         data: dict[str, object] = {
@@ -102,6 +116,15 @@ class QueryResult:
                 "name": masked_name(self.person.name) if mask_name else self.person.name,
                 "dept_id": self.person.dept_id,
             }
+        if self.persons:
+            data["persons"] = [
+                {
+                    "person_id": item.person_id,
+                    "name": masked_name(item.name) if mask_name else item.name,
+                    "dept_id": item.dept_id,
+                }
+                for item in self.persons
+            ]
         if self.gate is not None:
             data["gate"] = {
                 "gate_id": self.gate.gate_id,
@@ -112,6 +135,7 @@ class QueryResult:
 
 
 PersonResolver = Callable[[AsyncSession, str], Awaitable[PersonBrief | None]]
+PersonKeywordResolver = Callable[[AsyncSession, str, int], Awaitable[list[PersonBrief]]]
 GrantChecker = Callable[[AsyncSession, str, frozenset[str]], Awaitable[int | None]]
 
 
@@ -230,6 +254,76 @@ async def query_by_person(
         items=_records(rows),
         grant_id=grant_id,
         person=person,
+    )
+
+
+def _validate_person_keyword(keyword: str) -> str:
+    value = keyword.strip()
+    if len(value) < MIN_KEYWORD_LEN:
+        raise InvalidParamError(f"关键词至少 {MIN_KEYWORD_LEN} 个字符")
+    if len(value) > MAX_KEYWORD_LEN:
+        raise InvalidParamError(f"关键词不得超过 {MAX_KEYWORD_LEN} 个字符")
+    return value
+
+
+async def query_by_person_keyword(
+    session: AsyncSession,
+    *,
+    keyword: str,
+    start: datetime,
+    end: datetime,
+    principal: Principal,
+    resolve_persons: PersonKeywordResolver,
+    grant_checker: GrantChecker,
+    page: int = 1,
+    size: int = DEFAULT_PAGE_SIZE,
+) -> QueryResult:
+    """按人员ID/姓名/学号/工号/单位名解析匹配人员并汇总其通行流水。"""
+    await require_capability(
+        session, principal=principal, resource="access", action="read", message="无权查询通行流水"
+    )
+    value = _validate_person_keyword(keyword)
+    _validate_window(start, end, page, size)
+
+    # 多取 1 条用于判断是否超过上限，避免超大 IN 列表拖垮查询
+    matched = await resolve_persons(session, value, MAX_MATCHED_PERSONS + 1)
+    if len(matched) > MAX_MATCHED_PERSONS:
+        raise InvalidParamError(f"关键词匹配人员超过 {MAX_MATCHED_PERSONS} 人，请补充更精确条件")
+    persons = tuple(matched)
+    if not persons:
+        return QueryResult(total=0, page=page, size=size, items=[], grant_id=None)
+
+    scope = scope_from_principal(principal)
+    matched_depts = frozenset(item.dept_id for item in persons)
+    outside = matched_depts - scope.dept_ids
+    grant_id = await _grant_for(
+        session,
+        principal=principal,
+        scope=scope,
+        targets=outside,
+        allowed_by_scope=not outside,
+        grant_checker=grant_checker,
+    )
+
+    params: dict[str, object] = {
+        "person_ids": [item.person_id for item in persons],
+        "start": start,
+        "end": end,
+    }
+    total = int((await session.scalar(_PERSONS_COUNT_SQL, params)) or 0)
+    rows = (
+        await session.execute(
+            _PERSONS_RECORDS_SQL,
+            {**params, "limit": size, "offset": (page - 1) * size},
+        )
+    ).all()
+    return QueryResult(
+        total=total,
+        page=page,
+        size=size,
+        items=_records(rows),
+        grant_id=grant_id,
+        persons=persons,
     )
 
 

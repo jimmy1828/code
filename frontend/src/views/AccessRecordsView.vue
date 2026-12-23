@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 
-import { queryByGate, queryByPerson } from '@/api/access'
+import { queryByGate, queryByPersonKeyword } from '@/api/access'
 import { errorMessage } from '@/api/http'
 import type { AccessResult } from '@/types'
 import { AUTH_TYPE_TEXT, DIRECTION_TEXT, RESULT_TEXT, labelOf } from '@/utils/enums'
@@ -37,10 +37,20 @@ const form = reactive<{ target: string; range: [string, string] | null; size: nu
   size: 20,
 })
 
+const personNameMap = computed<Map<string, string>>(() => {
+  const map = new Map<string, string>()
+  for (const item of result.value?.persons ?? []) {
+    map.set(item.person_id, item.name)
+  }
+  return map
+})
+
 async function search(resetPage = true): Promise<void> {
   const target = form.target.trim()
   if (!target) {
-    ElMessage.warning(mode.value === 'person' ? '请输入人员标识' : '请输入门点标识')
+    ElMessage.warning(
+      mode.value === 'person' ? '请输入人员ID、姓名、工号或单位名' : '请输入门点标识',
+    )
     return
   }
   if (!form.range) {
@@ -55,7 +65,7 @@ async function search(resetPage = true): Promise<void> {
     const query = { start: form.range[0], end: form.range[1], page: page.value, size: form.size }
     result.value =
       mode.value === 'person'
-        ? await queryByPerson(target, query)
+        ? await queryByPersonKeyword(target, query)
         : await queryByGate(target, query)
     searched.value = true
   } catch (error) {
@@ -87,12 +97,12 @@ function onPageChange(value: number): void {
       </el-radio-group>
 
       <el-form class="query-form" label-width="auto" style="margin-top: 16px">
-        <el-form-item :label="mode === 'person' ? '人员标识' : '门点标识'">
+        <el-form-item :label="mode === 'person' ? '人员信息' : '门点标识'">
           <el-input
             v-model="form.target"
-            :placeholder="mode === 'person' ? 'person_id' : 'gate_id'"
+            :placeholder="mode === 'person' ? '人员ID / 姓名 / 工号 / 单位名' : 'gate_id'"
             clearable
-            style="width: 220px"
+            style="width: 260px"
             @keyup.enter="search()"
           />
         </el-form-item>
@@ -125,6 +135,20 @@ function onPageChange(value: number): void {
         <el-tag v-if="result.person" type="info" effect="plain">
           人员：{{ result.person.name }}（{{ result.person.person_id }}）
         </el-tag>
+        <template v-if="result.persons && result.persons.length">
+          <el-tag type="info" effect="plain">匹配人员：{{ result.persons.length }} 人</el-tag>
+          <el-tag
+            v-for="item in result.persons.slice(0, 5)"
+            :key="item.person_id"
+            type="info"
+            effect="plain"
+          >
+            {{ item.name }}（{{ item.person_id }}）
+          </el-tag>
+          <el-tag v-if="result.persons.length > 5" type="info" effect="plain">
+            等 {{ result.persons.length }} 人
+          </el-tag>
+        </template>
         <el-tag v-if="result.gate" type="info" effect="plain">
           门点：{{ result.gate.gate_name }}（{{ result.gate.gate_id }}，楼栋 {{ result.gate.building_id }}）
         </el-tag>
@@ -135,6 +159,9 @@ function onPageChange(value: number): void {
 
       <el-table v-loading="loading" :data="result.items" border stripe>
         <el-table-column prop="person_id" label="人员标识" min-width="130" />
+        <el-table-column label="姓名" min-width="100">
+          <template #default="{ row }">{{ personNameMap.get(row.person_id) ?? '—' }}</template>
+        </el-table-column>
         <el-table-column prop="gate_id" label="门点标识" min-width="120" />
         <el-table-column prop="gate_name" label="门点名称" min-width="140">
           <template #default="{ row }">{{ row.gate_name ?? '—' }}</template>

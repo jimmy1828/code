@@ -168,6 +168,46 @@ def test_missing_principal_is_401(client: TestClient) -> None:
     assert response.status_code == 401
 
 
+def test_person_keyword_search_audits_and_masks(client: TestClient) -> None:
+    audit = _AuditService()
+    _override(
+        principal=Principal("u1", "dept_admin", dept_ids=("D01",)),
+        session=_Session(),
+        audit=audit,
+    )
+    response = client.post(
+        "/api/v1/access/records/person-search",
+        json={"keyword": "张三", "start": START.isoformat(), "end": END.isoformat()},
+    )
+    app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["data"]["persons"] == [{"person_id": "2023010101", "name": "张*", "dept_id": "D01"}]
+    assert body["data"]["items"][0]["person_id"] == "2023010101"
+    assert len(audit.entries) == 1
+    assert audit.entries[0].result_cnt == 1
+    assert "keyword=张三" in audit.entries[0].query_cond
+
+
+def test_person_keyword_cross_dept_denied_and_audited(client: TestClient) -> None:
+    audit = _AuditService()
+    _override(
+        principal=Principal("u1", "dept_admin", dept_ids=("D02",)),
+        session=_Session(),
+        audit=audit,
+    )
+    response = client.post(
+        "/api/v1/access/records/person-search",
+        json={"keyword": "张三", "start": START.isoformat(), "end": END.isoformat()},
+    )
+    app.dependency_overrides.clear()
+
+    assert response.status_code == 403
+    assert len(audit.entries) == 1
+    assert audit.entries[0].result_cnt == 0
+
+
 def test_gate_query_returns_gate_info(client: TestClient) -> None:
     audit = _AuditService()
     _override(

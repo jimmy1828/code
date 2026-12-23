@@ -45,6 +45,7 @@ from app.modules.ops.scheduler import build_scheduler
 from app.modules.ops.service import list_reconcile_stats
 from app.modules.person.router import build_router as build_person_router
 from app.modules.person.service import get_person_brief as load_person_brief
+from app.modules.person.service import search_person_briefs
 from app.shared.principal import Principal
 
 logger = logging.getLogger("gams")
@@ -58,6 +59,14 @@ async def resolve_person(session: AsyncSession, person_id: str) -> AccessPersonB
     if brief is None:
         return None
     return AccessPersonBrief(brief.person_id, brief.name, brief.dept_id)
+
+
+async def resolve_persons(
+    session: AsyncSession, keyword: str, limit: int
+) -> list[AccessPersonBrief]:
+    """跨模块适配：按人员ID/姓名/学号/工号/单位名解析匹配人员。"""
+    briefs = await search_person_briefs(session, keyword, limit)
+    return [AccessPersonBrief(item.person_id, item.name, item.dept_id) for item in briefs]
 
 
 async def check_grant(session: AsyncSession, user_id: str, targets: frozenset[str]) -> int | None:
@@ -235,7 +244,11 @@ def create_app(session_store: SessionStore | None = None) -> FastAPI:
         )
     )
     app.include_router(
-        build_access_router(resolve_person=resolve_person, grant_checker=check_grant)
+        build_access_router(
+            resolve_person=resolve_person,
+            resolve_persons=resolve_persons,
+            grant_checker=check_grant,
+        )
     )
     app.include_router(
         build_person_router(grant_checker=check_grant, export_grant_checker=check_export_grant)

@@ -147,13 +147,20 @@ export interface AccessRecordItem {
   source_system: string
 }
 
+export interface AccessPerson {
+  person_id: string
+  name: string
+  dept_id: string
+}
+
 export interface AccessResult {
   total: number
   page: number
   size: number
   items: AccessRecordItem[]
   grant_id?: number
-  person?: { person_id: string; name: string; dept_id: string }
+  person?: AccessPerson
+  persons?: AccessPerson[]
   gate?: { gate_id: string; gate_name: string; building_id: string }
 }
 
