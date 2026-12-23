@@ -29,6 +29,7 @@ DEFAULT_PAGE_SIZE = 50
 MIN_KEYWORD_LEN = 2
 MAX_KEYWORD_LEN = 64
 MAX_MATCHED_PERSONS = 500
+MAX_MATCHED_GATES = 200
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S.%f"
 
 _RECORD_SELECT = (
@@ -67,6 +68,21 @@ _PERSONS_COUNT_SQL = text(
     "SELECT COUNT(*) FROM access_records r "
     "WHERE r.person_id IN :person_ids AND r.access_time >= :start AND r.access_time < :end"
 ).bindparams(bindparam("person_ids", expanding=True))
+# 按门点ID/名称模糊匹配门点台账，精确命中门点ID的排前
+_GATES_SEARCH_SQL = text(
+    "SELECT gate_id, gate_name, building_id FROM access_points "
+    "WHERE gate_id LIKE :pattern ESCAPE '!' OR gate_name LIKE :pattern ESCAPE '!' "
+    "ORDER BY CASE WHEN gate_id = :keyword THEN 0 ELSE 1 END, gate_id LIMIT :limit"
+)
+_GATE_IDS_RECORDS_SQL = text(
+    _RECORD_SELECT
+    + "WHERE r.gate_id IN :gate_ids AND r.access_time >= :start AND r.access_time < :end "
+    "ORDER BY r.access_time DESC LIMIT :limit OFFSET :offset"
+).bindparams(bindparam("gate_ids", expanding=True))
+_GATE_IDS_COUNT_SQL = text(
+    "SELECT COUNT(*) FROM access_records r "
+    "WHERE r.gate_id IN :gate_ids AND r.access_time >= :start AND r.access_time < :end"
+).bindparams(bindparam("gate_ids", expanding=True))
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,6 +116,7 @@ class QueryResult:
     person: PersonBrief | None = None
     gate: GateBrief | None = None
     persons: tuple[PersonBrief, ...] = ()
+    gates: tuple[GateBrief, ...] = ()
 
     def to_dict(self, *, mask_name: bool = True) -> dict[str, object]:
         data: dict[str, object] = {
@@ -131,6 +148,15 @@ class QueryResult:
                 "gate_name": self.gate.gate_name,
                 "building_id": self.gate.building_id,
             }
+        if self.gates:
+            data["gates"] = [
+                {
+                    "gate_id": item.gate_id,
+                    "gate_name": item.gate_name,
+                    "building_id": item.building_id,
+                }
+                for item in self.gates
+            ]
         return data
 
 
@@ -185,6 +211,25 @@ async def get_gate_brief(session: AsyncSession, gate_id: str) -> GateBrief | Non
     if row is None:
         return None
     return GateBrief(gate_id=row[0], gate_name=row[1], building_id=row[2])
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+
+
+async def search_gate_briefs(session: AsyncSession, keyword: str, limit: int) -> list[GateBrief]:
+    """按门点ID/名称模糊匹配门点台账，供按门点关键词查询使用。"""
+    rows = (
+        await session.execute(
+            _GATES_SEARCH_SQL,
+            {
+                "keyword": keyword,
+                "pattern": f"%{_escape_like(keyword)}%",
+                "limit": limit,
+            },
+        )
+    ).all()
+    return [GateBrief(gate_id=row[0], gate_name=row[1], building_id=row[2]) for row in rows]
 
 
 def _records(rows: Sequence[Row[Any]]) -> list[dict[str, object]]:
@@ -257,7 +302,7 @@ async def query_by_person(
     )
 
 
-def _validate_person_keyword(keyword: str) -> str:
+def _validate_keyword(keyword: str) -> str:
     value = keyword.strip()
     if len(value) < MIN_KEYWORD_LEN:
         raise InvalidParamError(f"关键词至少 {MIN_KEYWORD_LEN} 个字符")
@@ -282,7 +327,7 @@ async def query_by_person_keyword(
     await require_capability(
         session, principal=principal, resource="access", action="read", message="无权查询通行流水"
     )
-    value = _validate_person_keyword(keyword)
+    value = _validate_keyword(keyword)
     _validate_window(start, end, page, size)
 
     # 多取 1 条用于判断是否超过上限，避免超大 IN 列表拖垮查询
@@ -371,6 +416,66 @@ async def query_by_gate(
         items=_records(rows),
         grant_id=grant_id,
         gate=gate,
+    )
+
+
+async def query_by_gate_keyword(
+    session: AsyncSession,
+    *,
+    keyword: str,
+    start: datetime,
+    end: datetime,
+    principal: Principal,
+    grant_checker: GrantChecker,
+    page: int = 1,
+    size: int = DEFAULT_PAGE_SIZE,
+) -> QueryResult:
+    """按门点ID或名称解析匹配门点并汇总其通行流水。"""
+    await require_capability(
+        session, principal=principal, resource="access", action="read", message="无权查询通行流水"
+    )
+    value = _validate_keyword(keyword)
+    _validate_window(start, end, page, size)
+
+    # 多取 1 条用于判断是否超过上限，避免超大 IN 列表拖垮查询
+    matched = await search_gate_briefs(session, value, MAX_MATCHED_GATES + 1)
+    if len(matched) > MAX_MATCHED_GATES:
+        raise InvalidParamError(f"关键词匹配门点超过 {MAX_MATCHED_GATES} 个，请补充更精确条件")
+    gates = tuple(matched)
+    if not gates:
+        return QueryResult(total=0, page=page, size=size, items=[], grant_id=None)
+
+    scope = scope_from_principal(principal)
+    matched_buildings = frozenset(item.building_id for item in gates)
+    outside = matched_buildings - scope.building_ids
+    grant_id = await _grant_for(
+        session,
+        principal=principal,
+        scope=scope,
+        targets=outside,
+        allowed_by_scope=not outside,
+        grant_checker=grant_checker,
+    )
+
+    params: dict[str, object] = {
+        "gate_ids": [item.gate_id for item in gates],
+        "start": start,
+        "end": end,
+    }
+    total = int((await session.scalar(_GATE_IDS_COUNT_SQL, params)) or 0)
+    rows = (
+        await session.execute(
+            _GATE_IDS_RECORDS_SQL,
+            {**params, "limit": size, "offset": (page - 1) * size},
+        )
+    ).all()
+    return QueryResult(
+        total=total,
+        page=page,
+        size=size,
+        items=_records(rows),
+        grant_id=grant_id,
+        gates=gates,
     )
 
 

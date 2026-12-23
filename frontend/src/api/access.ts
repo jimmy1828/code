@@ -19,9 +19,9 @@ export function queryByPersonKeyword(
   })
 }
 
-export function queryByGate(gateId: string, query: AccessQuery): Promise<AccessResult> {
-  return http.get<AccessResult>(
-    `/api/v1/access/records/by-gate/${encodeURIComponent(gateId)}`,
-    { ...query },
-  )
+export function queryByGateKeyword(keyword: string, query: AccessQuery): Promise<AccessResult> {
+  return http.post<AccessResult>('/api/v1/access/records/gate-search', {
+    keyword,
+    ...query,
+  })
 }

@@ -153,6 +153,12 @@ export interface AccessPerson {
   dept_id: string
 }
 
+export interface AccessGate {
+  gate_id: string
+  gate_name: string
+  building_id: string
+}
+
 export interface AccessResult {
   total: number
   page: number
@@ -161,7 +167,8 @@ export interface AccessResult {
   grant_id?: number
   person?: AccessPerson
   persons?: AccessPerson[]
-  gate?: { gate_id: string; gate_name: string; building_id: string }
+  gate?: AccessGate
+  gates?: AccessGate[]
 }
 
 export interface DiagnoseGate {

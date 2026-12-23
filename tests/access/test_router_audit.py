@@ -52,6 +52,8 @@ class _Session:
             return _Result([("2023010101", "张三", "D01")] if self.person else [])
         if "FROM auth_grant" in sql:
             return _Result([])
+        if "FROM access_points" in sql and "LIKE" in sql:
+            return _Result([("LIB-MAIN", "图书馆正门", "B01")])
         if "FROM access_points WHERE gate_id" in sql:
             return _Result([("LIB-MAIN", "图书馆正门", "B01")])
         if "LEFT JOIN access_points" in sql:
@@ -221,3 +223,45 @@ def test_gate_query_returns_gate_info(client: TestClient) -> None:
     assert response.status_code == 200
     assert response.json()["data"]["gate"]["building_id"] == "B01"
     assert audit.entries[0].target_id == "LIB-MAIN"
+
+
+def test_gate_keyword_search_audits_and_returns_gates(client: TestClient) -> None:
+    audit = _AuditService()
+    _override(
+        principal=Principal("u1", "building_admin", building_ids=("B01",)),
+        session=_Session(),
+        audit=audit,
+    )
+    response = client.post(
+        "/api/v1/access/records/gate-search",
+        json={"keyword": "图书馆", "start": START.isoformat(), "end": END.isoformat()},
+    )
+    app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["data"]["gates"] == [
+        {"gate_id": "LIB-MAIN", "gate_name": "图书馆正门", "building_id": "B01"}
+    ]
+    assert body["data"]["items"][0]["gate_id"] == "LIB-MAIN"
+    assert len(audit.entries) == 1
+    assert audit.entries[0].result_cnt == 1
+    assert "keyword=图书馆" in audit.entries[0].query_cond
+
+
+def test_gate_keyword_cross_building_denied_and_audited(client: TestClient) -> None:
+    audit = _AuditService()
+    _override(
+        principal=Principal("u1", "building_admin", building_ids=("B02",)),
+        session=_Session(),
+        audit=audit,
+    )
+    response = client.post(
+        "/api/v1/access/records/gate-search",
+        json={"keyword": "图书馆", "start": START.isoformat(), "end": END.isoformat()},
+    )
+    app.dependency_overrides.clear()
+
+    assert response.status_code == 403
+    assert len(audit.entries) == 1
+    assert audit.entries[0].result_cnt == 0

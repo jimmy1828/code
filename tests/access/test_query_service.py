@@ -13,11 +13,13 @@ from app.core.errors import (
     ScopeNotAllowedError,
 )
 from app.modules.access.service import (
+    MAX_MATCHED_GATES,
     MAX_MATCHED_PERSONS,
     MAX_PAGE_SIZE,
     GateBrief,
     PersonBrief,
     query_by_gate,
+    query_by_gate_keyword,
     query_by_person,
     query_by_person_keyword,
 )
@@ -41,10 +43,12 @@ class _Session:
         self,
         *,
         gate: tuple[object, ...] | None = None,
+        gates: list[tuple[object, ...]] | None = None,
         records: list[tuple[object, ...]] | None = None,
         total: int = 0,
     ) -> None:
         self.gate = gate
+        self.gates = gates or []
         self.records = records or []
         self.total = total
         self.executed: list[dict[str, object]] = []
@@ -54,6 +58,8 @@ class _Session:
         if is_policy_sql(sql):
             return _Result(POLICY_ROWS)
         self.executed.append(params or {})
+        if "FROM access_points" in sql and "LIKE" in sql:
+            return _Result(self.gates)
         if "FROM access_points WHERE gate_id" in sql:
             return _Result([self.gate] if self.gate else [])
         if "LEFT JOIN access_points" in sql:
@@ -310,3 +316,92 @@ async def test_gate_brief_returned_when_in_scope() -> None:
         "building_id": "B01",
     }
     assert isinstance(result.gate, GateBrief)
+
+
+async def test_gate_keyword_too_short_rejected() -> None:
+    session = _Session()
+    with pytest.raises(InvalidParamError):
+        await query_by_gate_keyword(
+            session,  # type: ignore[arg-type]
+            keyword="图",
+            start=NOW - timedelta(days=1),
+            end=NOW,
+            principal=Principal("u1", "sys_admin"),
+            grant_checker=_no_grant,
+        )
+
+
+async def test_gate_keyword_no_match_returns_empty() -> None:
+    session = _Session(gates=[])
+    result = await query_by_gate_keyword(
+        session,  # type: ignore[arg-type]
+        keyword="不存在的门点",
+        start=NOW - timedelta(days=1),
+        end=NOW,
+        principal=Principal("u1", "sys_admin"),
+        grant_checker=_no_grant,
+    )
+    assert result.total == 0
+    assert result.gates == ()
+    assert "gates" not in result.to_dict()
+
+
+async def test_gate_keyword_too_many_gates_rejected() -> None:
+    session = _Session(
+        gates=[(f"G{index:04d}", f"门点{index}", "B01") for index in range(MAX_MATCHED_GATES + 1)]
+    )
+    with pytest.raises(InvalidParamError):
+        await query_by_gate_keyword(
+            session,  # type: ignore[arg-type]
+            keyword="门点",
+            start=NOW - timedelta(days=1),
+            end=NOW,
+            principal=Principal("u1", "sys_admin"),
+            grant_checker=_no_grant,
+        )
+
+
+async def test_gate_keyword_returns_matched_gates() -> None:
+    session = _Session(
+        gates=[("LIB-MAIN", "图书馆正门", "B01"), ("LIB-SIDE", "图书馆侧门", "B01")],
+        records=[_RECORD],
+        total=3,
+    )
+    result = await query_by_gate_keyword(
+        session,  # type: ignore[arg-type]
+        keyword="图书馆",
+        start=NOW - timedelta(days=1),
+        end=NOW,
+        principal=Principal("u1", "building_admin", building_ids=("B01",)),
+        grant_checker=_no_grant,
+    )
+    data = result.to_dict()
+    assert data["total"] == 3  # type: ignore[index]
+    assert data["gates"] == [  # type: ignore[index]
+        {"gate_id": "LIB-MAIN", "gate_name": "图书馆正门", "building_id": "B01"},
+        {"gate_id": "LIB-SIDE", "gate_name": "图书馆侧门", "building_id": "B01"},
+    ]
+    assert result.grant_id is None
+
+
+async def test_gate_keyword_cross_building_requires_grant() -> None:
+    session = _Session(gates=[("LIB-MAIN", "图书馆正门", "B01")], records=[_RECORD], total=1)
+    with pytest.raises(ScopeNotAllowedError):
+        await query_by_gate_keyword(
+            session,  # type: ignore[arg-type]
+            keyword="LIB-MAIN",
+            start=NOW - timedelta(days=1),
+            end=NOW,
+            principal=Principal("u1", "building_admin", building_ids=("B02",)),
+            grant_checker=_no_grant,
+        )
+
+    granted = await query_by_gate_keyword(
+        session,  # type: ignore[arg-type]
+        keyword="LIB-MAIN",
+        start=NOW - timedelta(days=1),
+        end=NOW,
+        principal=Principal("u1", "building_admin", building_ids=("B02",)),
+        grant_checker=_grant,
+    )
+    assert granted.grant_id == 88

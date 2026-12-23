@@ -24,6 +24,7 @@ from app.modules.access.service import (
     PersonResolver,
     needs_name_mask,
     query_by_gate,
+    query_by_gate_keyword,
     query_by_person,
     query_by_person_keyword,
 )
@@ -31,8 +32,8 @@ from app.shared.principal import Principal
 from app.shared.time import LOCAL_TZ
 
 
-class PersonKeywordQueryRequest(BaseModel):
-    """按人员信息查流水：关键词走请求体，姓名/工号不进 URL、访问日志与浏览器历史。"""
+class KeywordQueryRequest(BaseModel):
+    """按人员/门点信息查流水：关键词走请求体，姓名/工号/门点名不进 URL、访问日志与浏览器历史。"""
 
     keyword: str = Field(default="", max_length=MAX_KEYWORD_LEN)
     start: datetime
@@ -115,7 +116,7 @@ def build_router(
     @router.post("/records/person-search")
     async def list_records_by_person_keyword(
         request: Request,
-        payload: PersonKeywordQueryRequest,
+        payload: KeywordQueryRequest,
         principal: Annotated[Principal, Depends(get_current_principal)],
         audit: Annotated[AuditRecorder, Depends(require_audit("QUERY", purpose="TRACE"))],
         session: Annotated[AsyncSession, Depends(get_session)],
@@ -136,6 +137,46 @@ def build_router(
                 end=local_end,
                 principal=principal,
                 resolve_persons=resolve_persons,
+                grant_checker=grant_checker,
+                page=payload.page,
+                size=payload.size,
+            )
+        except AppError:
+            await audit.record(result_cnt=0, query_cond=condition)
+            raise
+        await audit.record(
+            result_cnt=result.total,
+            query_cond=condition,
+            grant_id=result.grant_id,
+        )
+        return ok(
+            result.to_dict(mask_name=needs_name_mask(principal)),
+            trace_id=_trace_id(request),
+        )
+
+    @router.post("/records/gate-search")
+    async def list_records_by_gate_keyword(
+        request: Request,
+        payload: KeywordQueryRequest,
+        principal: Annotated[Principal, Depends(get_current_principal)],
+        audit: Annotated[AuditRecorder, Depends(require_audit("QUERY", purpose="TRACE"))],
+        session: Annotated[AsyncSession, Depends(get_session)],
+    ) -> dict[str, Any]:
+        local_start, local_end = _local(payload.start), _local(payload.end)
+        condition = _condition(
+            keyword=payload.keyword.strip(),
+            start=local_start.isoformat(),
+            end=local_end.isoformat(),
+            page=payload.page,
+            size=payload.size,
+        )
+        try:
+            result = await query_by_gate_keyword(
+                session,
+                keyword=payload.keyword,
+                start=local_start,
+                end=local_end,
+                principal=principal,
                 grant_checker=grant_checker,
                 page=payload.page,
                 size=payload.size,

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
 
-import { queryByGate, queryByPersonKeyword } from '@/api/access'
+import { queryByGateKeyword, queryByPersonKeyword } from '@/api/access'
 import { errorMessage } from '@/api/http'
 import type { AccessResult } from '@/types'
 import { AUTH_TYPE_TEXT, DIRECTION_TEXT, RESULT_TEXT, labelOf } from '@/utils/enums'
@@ -49,7 +49,7 @@ async function search(resetPage = true): Promise<void> {
   const target = form.target.trim()
   if (!target) {
     ElMessage.warning(
-      mode.value === 'person' ? '请输入人员ID、姓名、工号或单位名' : '请输入门点标识',
+      mode.value === 'person' ? '请输入人员ID、姓名、工号或单位名' : '请输入门点ID或名称',
     )
     return
   }
@@ -66,7 +66,7 @@ async function search(resetPage = true): Promise<void> {
     result.value =
       mode.value === 'person'
         ? await queryByPersonKeyword(target, query)
-        : await queryByGate(target, query)
+        : await queryByGateKeyword(target, query)
     searched.value = true
   } catch (error) {
     result.value = null
@@ -97,10 +97,10 @@ function onPageChange(value: number): void {
       </el-radio-group>
 
       <el-form class="query-form" label-width="auto" style="margin-top: 16px">
-        <el-form-item :label="mode === 'person' ? '人员信息' : '门点标识'">
+        <el-form-item :label="mode === 'person' ? '人员信息' : '门点信息'">
           <el-input
             v-model="form.target"
-            :placeholder="mode === 'person' ? '人员ID / 姓名 / 工号 / 单位名' : 'gate_id'"
+            :placeholder="mode === 'person' ? '人员ID / 姓名 / 工号 / 单位名' : '门点ID / 名称'"
             clearable
             style="width: 260px"
             @keyup.enter="search()"
@@ -152,6 +152,20 @@ function onPageChange(value: number): void {
         <el-tag v-if="result.gate" type="info" effect="plain">
           门点：{{ result.gate.gate_name }}（{{ result.gate.gate_id }}，楼栋 {{ result.gate.building_id }}）
         </el-tag>
+        <template v-if="result.gates && result.gates.length">
+          <el-tag type="info" effect="plain">匹配门点：{{ result.gates.length }} 个</el-tag>
+          <el-tag
+            v-for="item in result.gates.slice(0, 5)"
+            :key="item.gate_id"
+            type="info"
+            effect="plain"
+          >
+            {{ item.gate_name }}（{{ item.gate_id }}，楼栋 {{ item.building_id }}）
+          </el-tag>
+          <el-tag v-if="result.gates.length > 5" type="info" effect="plain">
+            等 {{ result.gates.length }} 个
+          </el-tag>
+        </template>
         <el-tag v-if="result.grant_id" type="warning" effect="plain">
           使用授权单 #{{ result.grant_id }}
         </el-tag>
