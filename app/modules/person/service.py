@@ -22,6 +22,7 @@ from app.core.errors import (
     ImportRejectedError,
     InvalidParamError,
     NotFoundError,
+    PermissionDeniedError,
     ResultTooLargeError,
     ScopeNotAllowedError,
 )
@@ -951,9 +952,21 @@ async def apply_person_cleaning(
 
     有问题的行整行跳过，不阻断其余行；更新只覆盖可确定性修复的列。
     """
-    await require_capability(
-        session, principal=principal, resource="person", action="import", message="无权清洗人员数据"
-    )
+    try:
+        await require_capability(
+            session,
+            principal=principal,
+            resource="person",
+            action="import",
+            message="无权清洗人员数据",
+        )
+    except PermissionDeniedError:
+        await audit.record(
+            result_cnt=0,
+            query_cond="dataset=persons;op=cleaning;reason=permission_denied",
+            outcome="REJECTED",
+        )
+        raise
     dept = _clean_dept(dept_id)
     condition = "dataset=persons;op=cleaning" + (f";dept={dept}" if dept else "")
     try:
@@ -1065,9 +1078,21 @@ async def import_persons(
 
     任一行不合法即整批拒收；唯一标识冲突整批回滚；写入前记 ATTEMPT、提交后记 SUCCESS。
     """
-    await require_capability(
-        session, principal=principal, resource="person", action="import", message="无权导入人员数据"
-    )
+    try:
+        await require_capability(
+            session,
+            principal=principal,
+            resource="person",
+            action="import",
+            message="无权导入人员数据",
+        )
+    except PermissionDeniedError:
+        await audit.record(
+            result_cnt=0,
+            query_cond="dataset=persons;import;reason=permission_denied",
+            outcome="REJECTED",
+        )
+        raise
     try:
         rows = parse_persons_csv(content)
     except ImportRejectedError as exc:

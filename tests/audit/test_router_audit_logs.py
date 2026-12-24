@@ -119,7 +119,10 @@ def test_requires_audit_or_sys_admin(client: TestClient) -> None:
     response = client.get(URL, params=_params())
 
     assert response.status_code == 403
-    assert audit.entries == []
+    assert len(audit.entries) == 1
+    assert audit.entries[0].action == "AUDIT_QUERY"
+    assert audit.entries[0].outcome == "REJECTED"
+    assert audit.entries[0].result_cnt == 0
 
 
 def test_returns_page_and_writes_audit_query(client: TestClient) -> None:

@@ -529,7 +529,7 @@ stmt = (
 
 - 读接口角色矩阵：`sys_admin/security_admin/audit_admin` 放行，`dept_admin/viewer/building_admin` 返回 403；
 - 重试接口角色矩阵：仅 `sys_admin/security_admin` 放行，其余 403；
-- 403 用例使用「SQL 即失败」的会话桩，证明越权请求不读库、不写审计；
+- 403 用例使用「业务 SQL 即失败」的会话桩：越权请求不读取/修改业务表，只写一条 `outcome=REJECTED`、`result_cnt=0` 的拒绝审计；
 - 401：三个接口在无会话 Cookie 时返回 401，且不读库、不写审计；
 - 审计 fail-closed：审计写失败时三个接口均返回 503 且 `data` 为空（AC-5）；
 - 非 FAILED 批次（`status=1/2/3`）重试返回 400「仅失败的批次可重试」，并留痕 `result_cnt=0`；

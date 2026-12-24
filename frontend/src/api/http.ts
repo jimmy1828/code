@@ -155,9 +155,16 @@ export function saveFile(file: DownloadedFile, fallback: string): void {
   URL.revokeObjectURL(url)
 }
 
+const GRANT_HINT_CODES = new Set([40302, 40303])
+const GRANT_HINT = '，如需访问跨部门/跨楼栋数据请先申请授权单'
+
 export function errorMessage(error: unknown): string {
   if (error instanceof ApiError) {
-    return error.traceId ? `${error.message}（trace_id: ${error.traceId}）` : error.message
+    const message =
+      GRANT_HINT_CODES.has(error.code) && !error.message.includes('授权单')
+        ? `${error.message}${GRANT_HINT}`
+        : error.message
+    return error.traceId ? `${message}（trace_id: ${error.traceId}）` : message
   }
   if (error instanceof Error) {
     return error.message

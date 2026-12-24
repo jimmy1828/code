@@ -194,18 +194,30 @@ def test_approve_requires_admin_role(client: TestClient) -> None:
     response = client.post(f"{URL}/1/approve", json={"note": "同意"})
 
     assert response.status_code == 403
-    assert audit.entries == []
+    assert len(audit.entries) == 1
+    assert audit.entries[0].action == "GRANT_APPROVE"
+    assert audit.entries[0].outcome == "REJECTED"
+    assert audit.entries[0].target_id == "1"
+    assert audit.entries[0].grant_id == 1
+    assert audit.entries[0].result_cnt == 0
 
 
 def test_approve_forbids_self_approval(client: TestClient) -> None:
+    audit = _AuditService()
     _override(
         principal=Principal("admin1", "sys_admin"),
         session=_Session(row=_row(applicant_id="admin1")),
-        audit=_AuditService(),
+        audit=audit,
     )
     response = client.post(f"{URL}/1/approve", json={"note": "同意"})
 
     assert response.status_code == 403
+    assert len(audit.entries) == 1
+    assert audit.entries[0].action == "GRANT_APPROVE"
+    assert audit.entries[0].outcome == "REJECTED"
+    assert audit.entries[0].target_id == "1"
+    assert audit.entries[0].grant_id == 1
+    assert audit.entries[0].result_cnt == 0
 
 
 def test_approve_success_audits(client: TestClient) -> None:
@@ -289,7 +301,10 @@ def test_pending_requires_approver_role(client: TestClient) -> None:
     response = client.get(f"{URL}/pending")
 
     assert response.status_code == 403
-    assert audit.entries == []
+    assert len(audit.entries) == 1
+    assert audit.entries[0].action == "QUERY"
+    assert audit.entries[0].outcome == "REJECTED"
+    assert audit.entries[0].result_cnt == 0
 
 
 def test_pending_returns_page_after_audit(client: TestClient) -> None:
@@ -345,7 +360,11 @@ def test_detail_denies_stranger(client: TestClient) -> None:
     response = client.get(f"{URL}/1")
 
     assert response.status_code == 403
-    assert audit.entries == []
+    assert len(audit.entries) == 1
+    assert audit.entries[0].action == "QUERY"
+    assert audit.entries[0].outcome == "REJECTED"
+    assert audit.entries[0].target_id == "1"
+    assert audit.entries[0].grant_id == 1
 
 
 def test_revoke_success_audits(client: TestClient) -> None:
@@ -384,7 +403,11 @@ def test_extend_requires_approver_role(client: TestClient) -> None:
     response = client.post(f"{URL}/1/extend", json={"valid_to": "2026-12-20T10:00:00"})
 
     assert response.status_code == 403
-    assert audit.entries == []
+    assert len(audit.entries) == 1
+    assert audit.entries[0].action == "GRANT_EXTEND"
+    assert audit.entries[0].outcome == "REJECTED"
+    assert audit.entries[0].target_id == "1"
+    assert audit.entries[0].grant_id == 1
 
 
 def test_extend_success_audits(client: TestClient) -> None:

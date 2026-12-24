@@ -346,4 +346,7 @@ def test_apply_rejects_non_write_role_without_touching_db(client: TestClient) ->
 
     assert response.status_code == 403
     assert response.json()["code"] == int(ErrorCode.PERMISSION_DENIED)
-    assert audit.entries == []
+    assert len(audit.entries) == 1
+    assert audit.entries[0].action == "IMPORT"
+    assert audit.entries[0].outcome == "REJECTED"
+    assert audit.entries[0].result_cnt == 0

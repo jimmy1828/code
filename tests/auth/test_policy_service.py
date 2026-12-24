@@ -107,7 +107,9 @@ async def test_list_policies_denied_for_role_without_capability() -> None:
     with pytest.raises(PermissionDeniedError):
         await list_policies(_Session(), principal=_admin("dept_admin"), audit=audit)  # type: ignore[arg-type]
 
-    assert audit.calls == []
+    assert [call["outcome"] for call in audit.calls] == ["REJECTED"]
+    assert audit.calls[0]["result_cnt"] == 0
+    assert audit.calls[0]["target_id"] == "casbin_rule"
 
 
 async def test_list_policies_audit_failure_is_fail_closed() -> None:
@@ -211,7 +213,23 @@ async def test_add_policy_denied_for_non_admin() -> None:
         )
 
     assert session.inserted == []
-    assert audit.calls == []
+    assert [call["outcome"] for call in audit.calls] == ["REJECTED"]
+    assert audit.calls[0]["result_cnt"] == 0
+    assert audit.calls[0]["target_id"] == "viewer"
+
+
+async def test_add_policy_denied_audit_failure_is_fail_closed() -> None:
+    session = _Session()
+    with pytest.raises(AuditUnavailableError):
+        await add_policy(
+            session,  # type: ignore[arg-type]
+            principal=_admin("viewer"),
+            audit=_Audit(fail=True),
+            role="viewer",
+            resource="person",
+            action="read",
+        )
+    assert session.inserted == []
 
 
 async def test_add_policy_commit_failure_leaves_only_attempt() -> None:

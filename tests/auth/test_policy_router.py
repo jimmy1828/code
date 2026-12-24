@@ -123,7 +123,10 @@ def test_list_policies_denied_for_viewer(client: TestClient) -> None:
 
     assert response.status_code == 403
     assert response.json()["code"] == int(ErrorCode.PERMISSION_DENIED)
-    assert audit.entries == []
+    assert len(audit.entries) == 1
+    assert audit.entries[0].action == "POLICY_QUERY"
+    assert audit.entries[0].outcome == "REJECTED"
+    assert audit.entries[0].result_cnt == 0
 
 
 def test_create_policy_audits_attempt_and_success(client: TestClient) -> None:
@@ -164,7 +167,10 @@ def test_create_policy_denied_for_non_admin(client: TestClient) -> None:
 
     assert response.status_code == 403
     assert session.inserted == []
-    assert audit.entries == []
+    assert len(audit.entries) == 1
+    assert audit.entries[0].action == "POLICY_MANAGE"
+    assert audit.entries[0].outcome == "REJECTED"
+    assert audit.entries[0].result_cnt == 0
 
 
 def test_remove_policy_missing_returns_404(client: TestClient) -> None:

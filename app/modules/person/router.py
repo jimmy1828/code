@@ -114,7 +114,7 @@ def build_router(
         session: Annotated[AsyncSession, Depends(get_session)],
     ) -> dict[str, Any]:
         keyword, page, size = payload.keyword, payload.page, payload.size
-        condition = _condition(keyword=keyword.strip(), page=page, size=size)
+        condition = _condition(keyword_len=len(keyword.strip()), page=page, size=size)
         try:
             result = await search_persons(
                 session,
@@ -147,7 +147,7 @@ def build_router(
         session: Annotated[AsyncSession, Depends(get_session)],
     ) -> StreamingResponse:
         dept_id, keyword = payload.dept_id, payload.keyword
-        condition = _condition(dept_id=dept_id.strip(), keyword=(keyword or "").strip())
+        condition = _condition(dept_id=dept_id.strip(), keyword_len=len((keyword or "").strip()))
         try:
             result = await export_persons(
                 session,

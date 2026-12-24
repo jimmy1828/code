@@ -115,6 +115,10 @@ def test_import_rejects_roles_without_write_permission(client: TestClient, role:
 
     assert response.status_code == 403
     assert response.json()["code"] == int(ErrorCode.PERMISSION_DENIED)
+    assert len(audit.entries) == 1
+    assert audit.entries[0].action == "IMPORT"
+    assert audit.entries[0].outcome == "REJECTED"
+    assert audit.entries[0].result_cnt == 0
 
 
 def test_import_valid_csv_upserts_and_audits(client: TestClient) -> None:

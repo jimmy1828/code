@@ -189,7 +189,8 @@ def test_person_keyword_search_audits_and_masks(client: TestClient) -> None:
     assert body["data"]["items"][0]["person_id"] == "2023010101"
     assert len(audit.entries) == 1
     assert audit.entries[0].result_cnt == 1
-    assert "keyword=张三" in audit.entries[0].query_cond
+    assert "keyword_len=2" in audit.entries[0].query_cond
+    assert "张三" not in audit.entries[0].query_cond
 
 
 def test_person_keyword_cross_dept_denied_and_audited(client: TestClient) -> None:

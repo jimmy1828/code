@@ -227,6 +227,15 @@ describe('错误提示与保存文件', () => {
     expect(errorMessage('raw')).toBe('请求失败')
   })
 
+  it('errorMessage 对范围不足提示申请授权单', () => {
+    expect(errorMessage(new ApiError('超出本部门/本楼栋的数据范围', 40302, 403, 't-2'))).toBe(
+      '超出本部门/本楼栋的数据范围，如需访问跨部门/跨楼栋数据请先申请授权单（trace_id: t-2）',
+    )
+    expect(errorMessage(new ApiError('缺少有效的导出授权单', 40302, 403, null))).toBe(
+      '缺少有效的导出授权单',
+    )
+  })
+
   it('saveFile 优先用响应头文件名，缺省用 fallback', () => {
     const createObjectURL = vi.fn(() => 'blob:mock')
     Object.defineProperty(URL, 'createObjectURL', { value: createObjectURL, configurable: true })

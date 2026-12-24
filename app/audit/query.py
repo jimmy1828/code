@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.deps import AuditRecorder
 from app.core.config import get_settings
-from app.core.errors import InvalidParamError, RangeTooWideError
+from app.core.errors import InvalidParamError, PermissionDeniedError, RangeTooWideError
 from app.shared.principal import Principal
 
 # 能力判定回调：读取主库策略表（审计库只读实例上没有 casbin_rule），由 main 注入
@@ -183,7 +183,15 @@ async def list_audit_logs(
     size: int = DEFAULT_PAGE_SIZE,
 ) -> AuditLogPage:
     """按条件分页查询审计日志；先成功写审计再返回数据（fail-closed）。"""
-    await capability_checker(policy_session, principal)
+    try:
+        await capability_checker(policy_session, principal)
+    except PermissionDeniedError:
+        await audit.record(
+            result_cnt=0,
+            query_cond="scope=audit_log;reason=permission_denied",
+            outcome="REJECTED",
+        )
+        raise
     _validate(query, page, size)
 
     where, params = _clause(query)

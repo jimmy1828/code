@@ -88,19 +88,32 @@ def _tuples(rules: list[PolicyRule]) -> list[tuple[str, str, str]]:
     return [(rule.role, rule.resource, rule.action) for rule in rules]
 
 
-def _ensure_allowed(
-    rules: list[PolicyRule], principal: Principal, capability: tuple[str, str]
+async def _ensure_allowed(
+    rules: list[PolicyRule],
+    principal: Principal,
+    capability: tuple[str, str],
+    *,
+    audit: AuditWriter,
+    target_id: str,
+    query_cond: str,
 ) -> None:
     if not is_allowed(
         _tuples(rules), role=principal.role, resource=capability[0], action=capability[1]
     ):
+        await _write_audit(
+            audit,
+            target_id=target_id,
+            outcome="REJECTED",
+            result_cnt=0,
+            query_cond=query_cond,
+        )
         raise PermissionDeniedError(DENIED_MESSAGE)
 
 
 async def _write_audit(
     audit: AuditWriter,
     *,
-    target_id: str,
+    target_id: str | None,
     outcome: str,
     result_cnt: int | None = None,
     query_cond: str | None = None,
@@ -155,7 +168,14 @@ async def list_policies(
 ) -> PolicyList:
     """策略清单：先成功写审计再返回（fail-closed）。"""
     rules = await _load_rules(session)
-    _ensure_allowed(rules, principal, POLICY_READ)
+    await _ensure_allowed(
+        rules,
+        principal,
+        POLICY_READ,
+        audit=audit,
+        target_id="casbin_rule",
+        query_cond="scope=policies;reason=permission_denied",
+    )
 
     await _write_audit(
         audit,
@@ -178,13 +198,20 @@ async def add_policy(
 ) -> PolicyRule:
     """新增一条角色能力；重复授权视为参数错误，不做静默幂等。"""
     rule_role, rule_resource, rule_action = _normalize(role=role, resource=resource, action=action)
-    _ensure_allowed(await _load_rules(session), principal, POLICY_MANAGE)
+    query_cond = f"resource={rule_resource};action={rule_action}"
+    await _ensure_allowed(
+        await _load_rules(session),
+        principal,
+        POLICY_MANAGE,
+        audit=audit,
+        target_id=rule_role,
+        query_cond=f"{query_cond};reason=permission_denied",
+    )
 
     params = {"role": rule_role, "resource": rule_resource, "action": rule_action}
     if int((await session.scalar(_EXISTS_SQL, params)) or 0) > 0:
         raise InvalidParamError("该策略已存在")
 
-    query_cond = f"resource={rule_resource};action={rule_action}"
     try:
         await session.execute(_INSERT_SQL, params)
         await _write_audit(audit, target_id=rule_role, outcome="ATTEMPT", query_cond=query_cond)
@@ -209,10 +236,17 @@ async def remove_policy(
 ) -> PolicyRule:
     """删除一条角色能力；不存在按 404 处理，不做静默成功。"""
     rule_role, rule_resource, rule_action = _normalize(role=role, resource=resource, action=action)
-    _ensure_allowed(await _load_rules(session), principal, POLICY_MANAGE)
+    query_cond = f"resource={rule_resource};action={rule_action}"
+    await _ensure_allowed(
+        await _load_rules(session),
+        principal,
+        POLICY_MANAGE,
+        audit=audit,
+        target_id=rule_role,
+        query_cond=f"{query_cond};reason=permission_denied",
+    )
 
     params = {"role": rule_role, "resource": rule_resource, "action": rule_action}
-    query_cond = f"resource={rule_resource};action={rule_action}"
     try:
         result = await session.execute(_DELETE_SQL, params)
         if (getattr(result, "rowcount", 0) or 0) != 1:

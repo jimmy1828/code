@@ -328,13 +328,23 @@ async def apply_grant(
     purpose: str | None = None,
 ) -> GrantView:
     """提交授权申请，初始状态为待审批。"""
-    await require_capability(
-        session,
-        principal=principal,
-        resource="grants",
-        action="apply",
-        message="无权提交授权申请",
-    )
+    try:
+        await require_capability(
+            session,
+            principal=principal,
+            resource="grants",
+            action="apply",
+            message="无权提交授权申请",
+        )
+    except PermissionDeniedError:
+        await _write_audit(
+            audit,
+            target_id=principal.user_id,
+            outcome="REJECTED",
+            result_cnt=0,
+            query_cond="op=apply_grant;reason=permission_denied",
+        )
+        raise
     scope = normalize_scope(scope_dept)
     _validate_application(
         grant_type=grant_type,
@@ -396,13 +406,24 @@ async def _decide(
     status: int,
     note: str | None,
 ) -> GrantView:
-    await require_capability(
-        session,
-        principal=principal,
-        resource="grants",
-        action="approve",
-        message="仅系统管理员或安全管理员可审批授权单",
-    )
+    try:
+        await require_capability(
+            session,
+            principal=principal,
+            resource="grants",
+            action="approve",
+            message="仅系统管理员或安全管理员可审批授权单",
+        )
+    except PermissionDeniedError:
+        await _write_audit(
+            audit,
+            target_id=str(grant_id),
+            outcome="REJECTED",
+            result_cnt=0,
+            query_cond=f"status={status};reason=permission_denied",
+            grant_id=grant_id,
+        )
+        raise
     if note is not None and len(note) > MAX_NOTE_LEN:
         raise InvalidParamError(f"审批意见不得超过 {MAX_NOTE_LEN} 字符")
 
@@ -411,6 +432,14 @@ async def _decide(
         raise NotFoundError("授权单不存在")
     current = _view(row)
     if current.applicant_id == principal.user_id:
+        await _write_audit(
+            audit,
+            target_id=str(grant_id),
+            outcome="REJECTED",
+            result_cnt=0,
+            query_cond=f"status={status};reason=self_approval",
+            grant_id=grant_id,
+        )
         raise PermissionDeniedError("不得审批本人提交的授权单")
     if current.status != GRANT_STATUS_PENDING:
         raise InvalidParamError("该授权单已处理，不能重复审批")
@@ -546,13 +575,23 @@ async def list_pending_grants(
     size: int = DEFAULT_PAGE_SIZE,
 ) -> GrantPage:
     """待审批授权单，按创建时间正序（先到先审）；先成功写审计再返回。"""
-    await require_capability(
-        session,
-        principal=principal,
-        resource="grants",
-        action="approve",
-        message="仅系统管理员或安全管理员可查看待审批授权单",
-    )
+    try:
+        await require_capability(
+            session,
+            principal=principal,
+            resource="grants",
+            action="approve",
+            message="仅系统管理员或安全管理员可查看待审批授权单",
+        )
+    except PermissionDeniedError:
+        await _write_audit(
+            audit,
+            target_id=principal.user_id,
+            outcome="REJECTED",
+            result_cnt=0,
+            query_cond=f"scope=pending;page={page};size={size};reason=permission_denied",
+        )
+        raise
     if not 1 <= size <= MAX_PAGE_SIZE:
         raise InvalidParamError(f"每页条数必须在 1 到 {MAX_PAGE_SIZE} 之间")
 
@@ -589,17 +628,30 @@ async def _ensure_owner_or_approver(
     *,
     resource: str,
     action: str,
+    audit: AuditWriter,
+    query_cond: str,
 ) -> None:
     """本人可查看/撤销自己的授权单；其余人按策略表中的审批类能力放行。"""
     if principal.user_id == view.applicant_id:
         return
-    await require_capability(
-        session,
-        principal=principal,
-        resource=resource,
-        action=action,
-        message="仅申请人本人或审批角色可执行该操作",
-    )
+    try:
+        await require_capability(
+            session,
+            principal=principal,
+            resource=resource,
+            action=action,
+            message="仅申请人本人或审批角色可执行该操作",
+        )
+    except PermissionDeniedError:
+        await _write_audit(
+            audit,
+            target_id=str(view.grant_id),
+            outcome="REJECTED",
+            result_cnt=0,
+            query_cond=f"{query_cond};reason=permission_denied",
+            grant_id=view.grant_id,
+        )
+        raise
 
 
 async def get_grant(
@@ -611,7 +663,15 @@ async def get_grant(
 ) -> GrantView:
     """授权单详情：先成功写审计再返回（fail-closed）。"""
     view = await _load(session, grant_id)
-    await _ensure_owner_or_approver(session, principal, view, resource="grants", action="approve")
+    await _ensure_owner_or_approver(
+        session,
+        principal,
+        view,
+        resource="grants",
+        action="approve",
+        audit=audit,
+        query_cond="scope=grant_detail",
+    )
 
     await _write_audit(
         audit,
@@ -639,7 +699,15 @@ async def revoke_grant(
         raise InvalidParamError(f"撤销原因不得超过 {MAX_NOTE_LEN} 字符")
 
     current = await _load(session, grant_id)
-    await _ensure_owner_or_approver(session, principal, current, resource="grants", action="revoke")
+    await _ensure_owner_or_approver(
+        session,
+        principal,
+        current,
+        resource="grants",
+        action="revoke",
+        audit=audit,
+        query_cond=f"status={GRANT_STATUS_REVOKED}",
+    )
     if current.status != GRANT_STATUS_APPROVED:
         raise InvalidParamError("仅已批准的授权单可撤销")
 
@@ -689,13 +757,24 @@ async def extend_grant(
     valid_to: datetime,
 ) -> GrantView:
     """延期已批准的授权单：只能延后不能缩短，延长后总有效期仍受上限约束。"""
-    await require_capability(
-        session,
-        principal=principal,
-        resource="grants",
-        action="extend",
-        message="仅系统管理员或安全管理员可延期授权单",
-    )
+    try:
+        await require_capability(
+            session,
+            principal=principal,
+            resource="grants",
+            action="extend",
+            message="仅系统管理员或安全管理员可延期授权单",
+        )
+    except PermissionDeniedError:
+        await _write_audit(
+            audit,
+            target_id=str(grant_id),
+            outcome="REJECTED",
+            result_cnt=0,
+            query_cond="op=extend_grant;reason=permission_denied",
+            grant_id=grant_id,
+        )
+        raise
 
     current = await _load(session, grant_id)
     if current.status != GRANT_STATUS_APPROVED:

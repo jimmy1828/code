@@ -1,7 +1,7 @@
 """接入批次运维接口的角色边界：读接口 3 角色可查，重试仅 2 角色；其余一律 403。
 
-403 必须在触碰数据库与审计之前返回（越权请求不产生任何副作用）：
-本文件的 `_ForbiddenSession` 一旦被调用即抛 AssertionError，用于证明未落库。
+403 在读取或修改业务表之前返回；仅允许策略校验与拒绝审计（outcome=REJECTED）留痕：
+本文件的 `_ForbiddenSession` 一旦被用于其他 SQL 即抛 AssertionError，用于证明无业务副作用。
 """
 
 from datetime import datetime
@@ -65,7 +65,7 @@ class _Result:
 
 
 class _ForbiddenSession:
-    """403 用例专用：除策略表外的 SQL 与事务动作都视为越权副作用。"""
+    """403 用例专用：除策略表外的业务 SQL 与事务动作都视为越权副作用。"""
 
     async def execute(self, stmt: object, params: Any = None) -> _Result:
         if is_policy_sql(str(stmt)):
@@ -175,7 +175,10 @@ def test_read_denied_for_non_read_roles(
 
     assert response.status_code == 403
     assert response.json()["code"] == int(ErrorCode.PERMISSION_DENIED)
-    assert audit.entries == [], "403 不应写审计（角色判定先于审计落库）"
+    assert len(audit.entries) == 1
+    assert audit.entries[0].action == "QUERY"
+    assert audit.entries[0].outcome == "REJECTED"
+    assert audit.entries[0].result_cnt == 0
 
 
 # ---------------------------------------------------------------- 403：重试接口
@@ -191,7 +194,11 @@ def test_retry_denied_for_non_retry_roles(client: TestClient, role: str) -> None
 
     assert response.status_code == 403
     assert response.json()["code"] == int(ErrorCode.PERMISSION_DENIED)
-    assert audit.entries == []
+    assert len(audit.entries) == 1
+    assert audit.entries[0].action == "INGEST_RETRY"
+    assert audit.entries[0].outcome == "REJECTED"
+    assert audit.entries[0].target_id == BATCH_ID
+    assert audit.entries[0].result_cnt == 0
 
 
 # ---------------------------------------------------------------- 允许的角色可读

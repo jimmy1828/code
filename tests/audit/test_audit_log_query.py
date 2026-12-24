@@ -82,15 +82,20 @@ POLICY_SESSION = object()  # type: ignore[var-annotated]  # 判定已由替身�
 
 
 async def test_denies_non_audit_role() -> None:
+    audit = _Audit()
     with pytest.raises(PermissionDeniedError):
         await list_audit_logs(
             _Session(),  # type: ignore[arg-type]
             principal=Principal("u1", "dept_admin"),
-            audit=_Audit(),  # type: ignore[arg-type]
+            audit=audit,  # type: ignore[arg-type]
             capability_checker=_deny,
             policy_session=POLICY_SESSION,  # type: ignore[arg-type]
             query=_query(),
         )
+
+    assert [call["outcome"] for call in audit.calls] == ["REJECTED"]
+    assert audit.calls[0]["result_cnt"] == 0
+    assert audit.calls[0]["query_cond"] == "scope=audit_log;reason=permission_denied"
 
 
 async def test_rejects_inverted_range() -> None:

@@ -123,7 +123,7 @@ def build_router(
     ) -> dict[str, Any]:
         local_start, local_end = _local(payload.start), _local(payload.end)
         condition = _condition(
-            keyword=payload.keyword.strip(),
+            keyword_len=len(payload.keyword.strip()),
             start=local_start.isoformat(),
             end=local_end.isoformat(),
             page=payload.page,

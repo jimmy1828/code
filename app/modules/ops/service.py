@@ -24,6 +24,7 @@ from app.core.errors import (
     IngestRejectedError,
     InvalidParamError,
     NotFoundError,
+    PermissionDeniedError,
 )
 from app.modules.ops.models import IngestBatch, IngestQueue
 from app.modules.ops.partitions import ensure_month_partition_ddl, partition_exists
@@ -559,14 +560,30 @@ async def _fetch_batch(session: AsyncSession, batch_id: str) -> BatchView | None
     return _view_batch(row) if row is not None else None
 
 
-async def _require_read_capability(session: AsyncSession, principal: Principal) -> None:
-    await require_capability(
-        session,
-        principal=principal,
-        resource="ops",
-        action="read",
-        message="仅系统管理员、安全管理员或审计管理员可查询接入批次",
-    )
+async def _require_read_capability(
+    session: AsyncSession,
+    principal: Principal,
+    *,
+    audit: AuditWriter,
+    query_cond: str,
+    target_id: str | None = None,
+) -> None:
+    try:
+        await require_capability(
+            session,
+            principal=principal,
+            resource="ops",
+            action="read",
+            message="仅系统管理员、安全管理员或审计管理员可查询接入批次",
+        )
+    except PermissionDeniedError:
+        await audit.record(
+            result_cnt=0,
+            target_id=target_id,
+            query_cond=f"{query_cond};reason=permission_denied",
+            outcome="REJECTED",
+        )
+        raise
 
 
 async def list_ingest_batches(
@@ -581,7 +598,12 @@ async def list_ingest_batches(
     size: int = BATCH_PAGE_SIZE,
 ) -> BatchPage:
     """分页查询接入批次；先成功写审计再返回（fail-closed）。"""
-    await _require_read_capability(session, principal)
+    await _require_read_capability(
+        session,
+        principal,
+        audit=audit,
+        query_cond=f"scope=ingest_batches;page={page};size={size}",
+    )
     if status is not None and status not in BATCH_STATUS_TEXT:
         raise InvalidParamError("批次状态取值不合法")
     if not 1 <= size <= BATCH_MAX_PAGE_SIZE:
@@ -621,7 +643,13 @@ async def get_ingest_batch(
     batch_id: str,
 ) -> BatchView:
     """按批次号查询详情；不存在时也先留痕再抛 404。"""
-    await _require_read_capability(session, principal)
+    await _require_read_capability(
+        session,
+        principal,
+        audit=audit,
+        target_id=batch_id,
+        query_cond="scope=ingest_batch_detail",
+    )
     view = await _fetch_batch(session, batch_id)
     if view is None:
         await audit.record(result_cnt=0, target_id=batch_id)
@@ -639,13 +667,22 @@ async def retry_ingest_batch(
     batch_id: str,
 ) -> BatchView:
     """把失败批次重新置为待处理；提交前记 ATTEMPT、提交后补记 SUCCESS。"""
-    await require_capability(
-        session,
-        principal=principal,
-        resource="ops",
-        action="retry",
-        message="仅系统管理员或安全管理员可重试接入批次",
-    )
+    try:
+        await require_capability(
+            session,
+            principal=principal,
+            resource="ops",
+            action="retry",
+            message="仅系统管理员或安全管理员可重试接入批次",
+        )
+    except PermissionDeniedError:
+        await audit.record(
+            target_id=batch_id,
+            result_cnt=0,
+            query_cond="op=ingest_retry;reason=permission_denied",
+            outcome="REJECTED",
+        )
+        raise
 
     row = (
         await session.execute(
