@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,7 +25,7 @@ from app.auth.policy_service import require_capability
 from app.auth.router import build_router as build_auth_router
 from app.auth.session import SessionStore, build_redis_store
 from app.core.config import get_settings
-from app.core.errors import AppError
+from app.core.errors import AppError, InvalidParamError
 from app.core.response import fail
 from app.modules.access.router import build_router as build_access_router
 from app.modules.access.service import (
@@ -143,6 +144,12 @@ async def app_error_handler(request: Request, exc: Exception) -> JSONResponse:
     return JSONResponse(status_code=error.status_code, content=fail(error, trace_id))
 
 
+async def request_validation_error_handler(request: Request, _exc: Exception) -> JSONResponse:
+    trace_id = getattr(request.state, "trace_id", None)
+    error = InvalidParamError()
+    return JSONResponse(status_code=error.status_code, content=fail(error, trace_id))
+
+
 async def unhandled_error_handler(request: Request, exc: Exception) -> JSONResponse:
     trace_id = getattr(request.state, "trace_id", None)
     # 只记录类型与 trace_id，禁止把条件、证件号等敏感信息写入日志
@@ -214,6 +221,7 @@ def create_app(session_store: SessionStore | None = None) -> FastAPI:
         return response
 
     app.add_exception_handler(AppError, app_error_handler)
+    app.add_exception_handler(RequestValidationError, request_validation_error_handler)
     app.add_exception_handler(Exception, unhandled_error_handler)
 
     # 会话中间件后注册 → 先执行：先解析主体，再进入路由依赖

@@ -155,7 +155,27 @@ def test_create_policy_rejects_unknown_capability(client: TestClient) -> None:
     assert response.status_code == 400
     assert response.json()["code"] == int(ErrorCode.INVALID_PARAM)
     assert session.inserted == []
-    assert audit.entries == []
+    assert len(audit.entries) == 1
+    assert audit.entries[0].action == "POLICY_MANAGE"
+    assert audit.entries[0].outcome == "REJECTED"
+    assert audit.entries[0].result_cnt == 0
+
+
+def test_create_policy_empty_fields_is_400_and_audited(client: TestClient) -> None:
+    audit = _AuditService()
+    session = _Session()
+    _override(principal=Principal("admin1", "sys_admin"), session=session, audit=audit)
+
+    response = client.post(URL, json={"role": "", "resource": "", "action": ""})
+
+    assert response.status_code == 400
+    body = response.json()
+    assert body["code"] == int(ErrorCode.INVALID_PARAM)
+    assert body["trace_id"] is not None
+    assert session.inserted == []
+    assert len(audit.entries) == 1
+    assert audit.entries[0].outcome == "REJECTED"
+    assert audit.entries[0].result_cnt == 0
 
 
 def test_create_policy_denied_for_non_admin(client: TestClient) -> None:

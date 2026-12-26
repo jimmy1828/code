@@ -197,7 +197,19 @@ async def add_policy(
     action: str,
 ) -> PolicyRule:
     """新增一条角色能力；重复授权视为参数错误，不做静默幂等。"""
-    rule_role, rule_resource, rule_action = _normalize(role=role, resource=resource, action=action)
+    try:
+        rule_role, rule_resource, rule_action = _normalize(
+            role=role, resource=resource, action=action
+        )
+    except InvalidParamError:
+        await _write_audit(
+            audit,
+            target_id="casbin_rule",
+            outcome="REJECTED",
+            result_cnt=0,
+            query_cond="op=add_policy;reason=invalid_param",
+        )
+        raise
     query_cond = f"resource={rule_resource};action={rule_action}"
     await _ensure_allowed(
         await _load_rules(session),
@@ -235,7 +247,19 @@ async def remove_policy(
     action: str,
 ) -> PolicyRule:
     """删除一条角色能力；不存在按 404 处理，不做静默成功。"""
-    rule_role, rule_resource, rule_action = _normalize(role=role, resource=resource, action=action)
+    try:
+        rule_role, rule_resource, rule_action = _normalize(
+            role=role, resource=resource, action=action
+        )
+    except InvalidParamError:
+        await _write_audit(
+            audit,
+            target_id="casbin_rule",
+            outcome="REJECTED",
+            result_cnt=0,
+            query_cond="op=remove_policy;reason=invalid_param",
+        )
+        raise
     query_cond = f"resource={rule_resource};action={rule_action}"
     await _ensure_allowed(
         await _load_rules(session),

@@ -181,7 +181,32 @@ def test_create_grant_rejects_inverted_window(client: TestClient) -> None:
 
     assert response.status_code == 400
     assert response.json()["code"] == int(ErrorCode.INVALID_PARAM)
-    assert audit.entries == []
+    assert len(audit.entries) == 1
+    assert audit.entries[0].action == "GRANT_APPLY"
+    assert audit.entries[0].outcome == "REJECTED"
+    assert audit.entries[0].result_cnt == 0
+    assert audit.entries[0].query_cond == "op=apply_grant;reason=invalid_param"
+
+
+def test_create_grant_empty_scope_is_400_and_audited(client: TestClient) -> None:
+    audit = _AuditService()
+    session = _Session()
+    _override(
+        principal=Principal("u1", "dept_admin"),
+        session=session,
+        audit=audit,
+    )
+    response = client.post(URL, json=_apply_body(scope_dept=[]))
+
+    assert response.status_code == 400
+    body = response.json()
+    assert body["code"] == int(ErrorCode.INVALID_PARAM)
+    assert body["message"] == "授权范围不能为空"
+    assert body["trace_id"] is not None
+    assert session.inserted_id is None
+    assert len(audit.entries) == 1
+    assert audit.entries[0].outcome == "REJECTED"
+    assert audit.entries[0].result_cnt == 0
 
 
 def test_approve_requires_admin_role(client: TestClient) -> None:
@@ -243,7 +268,10 @@ def test_reject_requires_note(client: TestClient) -> None:
     )
     response = client.post(f"{URL}/1/reject", json={})
 
-    assert response.status_code == 422
+    assert response.status_code == 400
+    body = response.json()
+    assert body["code"] == int(ErrorCode.INVALID_PARAM)
+    assert body["trace_id"] is not None
 
 
 def test_reject_success_audits(client: TestClient) -> None:
@@ -388,9 +416,12 @@ def test_revoke_requires_reason(client: TestClient) -> None:
         session=_Session(row=_row(status=2)),
         audit=_AuditService(),
     )
-    response = client.post(f"{URL}/1/revoke", json={})
+    response = client.post(f"{URL}/1/revoke", json={"reason": ""})
 
-    assert response.status_code == 422
+    assert response.status_code == 400
+    body = response.json()
+    assert body["code"] == int(ErrorCode.INVALID_PARAM)
+    assert body["message"] == "请求参数不合法"
 
 
 def test_extend_requires_approver_role(client: TestClient) -> None:

@@ -197,6 +197,48 @@ async def test_add_policy_rejects_unknown_role_and_capability() -> None:
             action="*",
         )
 
+    assert session.inserted == []
+    assert len(audit.calls) == 3
+    assert [call["outcome"] for call in audit.calls] == ["REJECTED", "REJECTED", "REJECTED"]
+    assert all(call["result_cnt"] == 0 for call in audit.calls)
+    assert audit.calls[0]["target_id"] == "casbin_rule"
+    assert audit.calls[0]["query_cond"] == "op=add_policy;reason=invalid_param"
+
+
+async def test_add_policy_invalid_param_audit_failure_is_fail_closed() -> None:
+    session = _Session()
+    with pytest.raises(AuditUnavailableError):
+        await add_policy(
+            session,  # type: ignore[arg-type]
+            principal=_admin(),
+            audit=_Audit(fail=True),
+            role="root",
+            resource="person",
+            action="read",
+        )
+    assert session.inserted == []
+
+
+async def test_remove_policy_rejects_unknown_role_with_rejected_audit() -> None:
+    session = _Session()
+    audit = _Audit()
+
+    with pytest.raises(InvalidParamError):
+        await remove_policy(
+            session,  # type: ignore[arg-type]
+            principal=_admin(),
+            audit=audit,
+            role="",
+            resource="person",
+            action="read",
+        )
+
+    assert session.deleted == []
+    assert len(audit.calls) == 1
+    assert audit.calls[0]["outcome"] == "REJECTED"
+    assert audit.calls[0]["result_cnt"] == 0
+    assert audit.calls[0]["query_cond"] == "op=remove_policy;reason=invalid_param"
+
 
 async def test_add_policy_denied_for_non_admin() -> None:
     session = _Session()

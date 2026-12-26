@@ -313,12 +313,13 @@ def test_keyword_too_short_is_400(client: TestClient, keyword: str) -> None:
     assert audit.entries[0].result_cnt == 0
 
 
-def test_page_size_over_limit_is_422(client: TestClient) -> None:
+def test_page_size_over_limit_is_400(client: TestClient) -> None:
     _override(principal=Principal("u1", "sys_admin"), session=_Session(), audit=_AuditService())
 
     response = client.post(LIST_URL, json={"keyword": "张三", "size": 51})
 
-    assert response.status_code == 422
+    assert response.status_code == 400
+    assert response.json()["code"] == int(ErrorCode.INVALID_PARAM)
 
 
 def test_like_wildcards_are_escaped(client: TestClient) -> None:

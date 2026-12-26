@@ -345,14 +345,24 @@ async def apply_grant(
             query_cond="op=apply_grant;reason=permission_denied",
         )
         raise
-    scope = normalize_scope(scope_dept)
-    _validate_application(
-        grant_type=grant_type,
-        max_rows=max_rows,
-        valid_from=valid_from,
-        valid_to=valid_to,
-        purpose=purpose,
-    )
+    try:
+        scope = normalize_scope(scope_dept)
+        _validate_application(
+            grant_type=grant_type,
+            max_rows=max_rows,
+            valid_from=valid_from,
+            valid_to=valid_to,
+            purpose=purpose,
+        )
+    except InvalidParamError:
+        await _write_audit(
+            audit,
+            target_id=principal.user_id,
+            outcome="REJECTED",
+            result_cnt=0,
+            query_cond="op=apply_grant;reason=invalid_param",
+        )
+        raise
     created_at = now_local()
     try:
         result = await session.execute(

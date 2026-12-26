@@ -21,9 +21,9 @@ AuditGuard = Callable[..., Awaitable[AuditWriter]]
 
 
 class PolicyIn(BaseModel):
-    role: str = Field(min_length=1, max_length=32, description="角色编码")
-    resource: str = Field(min_length=1, max_length=32, description="资源编码")
-    action: str = Field(min_length=1, max_length=32, description="动作编码")
+    role: str = Field(max_length=32, description="角色编码")
+    resource: str = Field(max_length=32, description="资源编码")
+    action: str = Field(max_length=32, description="动作编码")
 
 
 def _trace_id(request: Request) -> str | None:

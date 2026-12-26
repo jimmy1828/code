@@ -157,7 +157,7 @@ def test_audit_write_failure_blocks_data(client: TestClient) -> None:
     assert response.json()["code"] == int(ErrorCode.AUDIT_UNAVAILABLE)
 
 
-def test_missing_time_range_is_422(client: TestClient) -> None:
+def test_missing_time_range_is_400(client: TestClient) -> None:
     _override(
         principal=Principal("a1", "audit_admin"),
         session=_Session(rows=[_row()], total=1),
@@ -165,7 +165,8 @@ def test_missing_time_range_is_422(client: TestClient) -> None:
     )
     response = client.get(URL)
 
-    assert response.status_code == 422
+    assert response.status_code == 400
+    assert response.json()["code"] == int(ErrorCode.INVALID_PARAM)
 
 
 def test_inverted_range_is_400(client: TestClient) -> None:

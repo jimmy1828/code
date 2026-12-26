@@ -190,28 +190,82 @@ async def test_apply_commit_failure_leaves_only_attempt() -> None:
 
 
 async def test_apply_rejects_invalid_type() -> None:
+    audit = _Audit()
     with pytest.raises(InvalidParamError):
         await apply_grant(
             _Session(),  # type: ignore[arg-type]
             principal=_applicant(),
-            audit=_Audit(),
+            audit=audit,
             grant_type=9,
             scope_dept=["D01"],
             valid_from=NOW,
             valid_to=NOW + timedelta(days=1),
         )
+    assert audit.calls == [
+        {
+            "target_id": "u1",
+            "outcome": "REJECTED",
+            "result_cnt": 0,
+            "query_cond": "op=apply_grant;reason=invalid_param",
+            "grant_id": None,
+        }
+    ]
 
 
 async def test_apply_rejects_inverted_window() -> None:
+    audit = _Audit()
     with pytest.raises(InvalidParamError):
         await apply_grant(
             _Session(),  # type: ignore[arg-type]
             principal=_applicant(),
-            audit=_Audit(),
+            audit=audit,
             grant_type=1,
             scope_dept=["D01"],
             valid_from=NOW,
             valid_to=NOW,
+        )
+    assert [call["outcome"] for call in audit.calls] == ["REJECTED"]
+    assert audit.calls[0]["result_cnt"] == 0
+
+
+@pytest.mark.parametrize(
+    ("scope_dept", "max_rows", "valid_to"),
+    [
+        ([], 100, NOW + timedelta(days=1)),
+        (["D01"], 0, NOW + timedelta(days=1)),
+        (["D01"], 100, NOW + timedelta(days=91)),
+    ],
+)
+async def test_apply_invalid_params_write_rejected_audit(
+    scope_dept: list[str], max_rows: int, valid_to: datetime
+) -> None:
+    audit = _Audit()
+    with pytest.raises(InvalidParamError):
+        await apply_grant(
+            _Session(),  # type: ignore[arg-type]
+            principal=_applicant(),
+            audit=audit,
+            grant_type=1,
+            scope_dept=scope_dept,
+            valid_from=NOW,
+            valid_to=valid_to,
+            max_rows=max_rows,
+        )
+    assert len(audit.calls) == 1
+    assert audit.calls[0]["outcome"] == "REJECTED"
+    assert audit.calls[0]["result_cnt"] == 0
+
+
+async def test_apply_invalid_param_audit_failure_is_fail_closed() -> None:
+    with pytest.raises(AuditUnavailableError):
+        await apply_grant(
+            _Session(),  # type: ignore[arg-type]
+            principal=_applicant(),
+            audit=_Audit(fail=True),
+            grant_type=9,
+            scope_dept=["D01"],
+            valid_from=NOW,
+            valid_to=NOW + timedelta(days=1),
         )
 
 

@@ -229,7 +229,7 @@ def test_consents_empty_history(client: TestClient) -> None:
     assert audit.entries[0].result_cnt == 0
 
 
-def test_consents_page_size_over_limit_is_422(client: TestClient) -> None:
+def test_consents_page_size_over_limit_is_400(client: TestClient) -> None:
     _override(
         principal=Principal("u1", "sys_admin"),
         session=_Session(),
@@ -238,7 +238,8 @@ def test_consents_page_size_over_limit_is_422(client: TestClient) -> None:
 
     response = client.get(CONSENT_URL, params={"size": 51})
 
-    assert response.status_code == 422
+    assert response.status_code == 400
+    assert response.json()["code"] == int(ErrorCode.INVALID_PARAM)
 
 
 # ---------------------------------------------------------------- 角色与范围

@@ -202,7 +202,7 @@ def test_validation_audit_failure_blocks_report(client: TestClient) -> None:
     assert response.json()["code"] == int(ErrorCode.AUDIT_UNAVAILABLE)
 
 
-def test_validation_page_size_over_limit_is_422(client: TestClient) -> None:
+def test_validation_page_size_over_limit_is_400(client: TestClient) -> None:
     _override(
         principal=Principal("u1", "sys_admin"),
         session=_Session(),
@@ -211,7 +211,8 @@ def test_validation_page_size_over_limit_is_422(client: TestClient) -> None:
 
     response = client.get(VALIDATION_URL, params={"size": 51})
 
-    assert response.status_code == 422
+    assert response.status_code == 400
+    assert response.json()["code"] == int(ErrorCode.INVALID_PARAM)
 
 
 def test_validation_second_page_returns_next_issues(client: TestClient) -> None:

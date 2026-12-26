@@ -32,7 +32,7 @@ from app.shared.time import LOCAL_TZ
 
 class GrantApplyIn(BaseModel):
     grant_type: int = Field(description="1 跨部门查询 / 2 批量导出 / 3 短时连续多人查询")
-    scope_dept: list[str] = Field(min_length=1, description="授权范围编码列表")
+    scope_dept: list[str] = Field(description="授权范围编码列表")
     valid_from: datetime = Field(description="生效开始时间，Asia/Shanghai")
     valid_to: datetime = Field(description="生效截止时间，Asia/Shanghai")
     max_rows: int | None = Field(default=None, description="单次返回条数上限")
