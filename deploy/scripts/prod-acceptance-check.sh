@@ -22,6 +22,12 @@
 #   SKIP_BUILD=1 bash deploy/scripts/prod-acceptance-check.sh
 #   API_BASE=http://10.0.0.8 bash deploy/scripts/prod-acceptance-check.sh
 #
+# HTTPS 生产入口（叠加 docker-compose.node-app.tls.yml）：
+#   TLS=1 API_BASE=https://10.0.0.8 bash deploy/scripts/prod-acceptance-check.sh
+#   # 单机演练或内网自签证书时，通过 CURL_CA_BUNDLE 指定 CA/证书链（禁止关闭证书校验）：
+#   TLS=1 COMPOSE_FILE=deploy/docker-compose.sim.yml API_BASE=https://10.0.18.31 \
+#     CURL_CA_BUNDLE=/path/fullchain.pem bash deploy/scripts/prod-acceptance-check.sh
+#
 # 说明：
 #   - 不写入业务数据；审计库只留下 action=ACCEPTANCE_PROBE 的元数据（只追加表不可删除）。
 #   - 会短暂停止 mysql-audit 以验证 fail-closed，脚本退出时保证恢复。
@@ -32,7 +38,13 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 ENV_FILE="${ENV_FILE:-$ROOT_DIR/deploy/.env}"
 COMPOSE_FILE="${COMPOSE_FILE:-$ROOT_DIR/deploy/docker-compose.prod.yml}"
-API_BASE="${API_BASE:-http://127.0.0.1}"
+TLS="${TLS:-0}"
+HTTP_BASE="${HTTP_BASE:-http://127.0.0.1}"
+if [[ $TLS == 1 ]]; then
+  API_BASE="${API_BASE:-https://127.0.0.1}"
+else
+  API_BASE="${API_BASE:-http://127.0.0.1}"
+fi
 SKIP_UP="${SKIP_UP:-0}"
 SKIP_BUILD="${SKIP_BUILD:-0}"
 NGINX_IP="10.77.0.10"
@@ -47,7 +59,11 @@ info() { printf '[INFO] %s\n' "$*"; }
 pass() { PASS_COUNT=$((PASS_COUNT + 1)); printf '[PASS] %s\n' "$*"; }
 fail() { printf '[FAIL] %s\n' "$*" >&2; exit 1; }
 
-compose() { docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"; }
+COMPOSE_ARGS=(-f "$COMPOSE_FILE")
+if [[ $TLS == 1 ]]; then
+  COMPOSE_ARGS+=(-f "$ROOT_DIR/deploy/docker-compose.node-app.tls.yml")
+fi
+compose() { docker compose --env-file "$ENV_FILE" "${COMPOSE_ARGS[@]}" "$@"; }
 
 cleanup() {
   local rc=$?
@@ -170,6 +186,9 @@ info "校验部署配置：$ENV_FILE"
 
 [[ -f $ENV_FILE ]] || fail "缺少 $ENV_FILE，请参考 deploy/.env.example 创建"
 [[ -f $COMPOSE_FILE ]] || fail "缺少 $COMPOSE_FILE"
+if [[ $TLS == 1 ]]; then
+  [[ -f "$ROOT_DIR/deploy/docker-compose.node-app.tls.yml" ]] || fail "缺少 TLS 覆盖编排文件"
+fi
 command -v docker >/dev/null || fail "未找到 docker"
 docker compose version >/dev/null 2>&1 || fail "未找到 docker compose v2"
 command -v curl >/dev/null || fail "未找到 curl"
@@ -202,6 +221,10 @@ fi
 for origin in "${cors_origins[@]}"; do
   [[ $origin == https://* ]] || fail "生产 GAMS_CORS_ORIGINS 每个来源必须使用 https：$origin"
 done
+if [[ $TLS == 1 ]]; then
+  [[ -f ${GAMS_TLS_CERT_FILE:-} ]] || fail "TLS=1 需要 deploy/.env 设置有效的 GAMS_TLS_CERT_FILE"
+  [[ -f ${GAMS_TLS_KEY_FILE:-} ]] || fail "TLS=1 需要 deploy/.env 设置有效的 GAMS_TLS_KEY_FILE"
+fi
 pass "生产 HTTPS、CAS 与 CORS 白名单约束通过"
 
 expect_secret_equal "主库应用账号口令" "$(url_password "${GAMS_DB_URL}")" "${GAMS_PROD_MAIN_APP_PW:?}"
@@ -313,6 +336,15 @@ expect_denied "审计库 DELETE 触发器" audit_sql -e \
 info "审计探针记录 id=$probe_id 保留在只追加表中（action=ACCEPTANCE_PROBE）"
 
 # ---------------------------------------------------------------- 5. 边缘反代与静态资源
+if [[ $TLS == 1 ]]; then
+  redirect_info="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 10 "$HTTP_BASE/" || true)"
+  [[ $redirect_info == "301 https://"* ]] || fail "HTTP 入口未 301 跳转 HTTPS：$redirect_info"
+  pass "HTTP 入口 301 跳转 HTTPS"
+  expect_equal "HTTP /healthz" \
+    "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "$HTTP_BASE/healthz" || true)" "200"
+  pass "HTTP /healthz 保持可用"
+fi
+
 expect_equal "健康检查" "$(http_status "$API_BASE/healthz")" "200"
 pass "/healthz 返回 200"
 
@@ -344,6 +376,9 @@ grep -qi '^x-frame-options: DENY' "$TMP/index.headers" || fail "缺少 X-Frame-O
 grep -qi '^referrer-policy: no-referrer' "$TMP/index.headers" || fail "缺少 Referrer-Policy"
 grep -qi '^permissions-policy:' "$TMP/index.headers" || fail "缺少 Permissions-Policy"
 grep -qi '^content-security-policy:' "$TMP/index.headers" || fail "缺少 Content-Security-Policy"
+if [[ $TLS == 1 ]]; then
+  grep -qi '^strict-transport-security:.*max-age=' "$TMP/index.headers" || fail "缺少 HSTS 响应头"
+fi
 if grep -qi '^server:.*nginx/' "$TMP/index.headers"; then
   fail "Server 响应头暴露 Nginx 版本号"
 fi
