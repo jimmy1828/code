@@ -61,7 +61,38 @@ class Settings(BaseSettings):
         origins = [item.strip() for item in value.split(",") if item.strip()]
         if "*" in origins:
             raise ValueError("CORS 禁止使用通配符 *，必须配置显式来源白名单")
-        return ",".join(origins)
+        normalized: list[str] = []
+        for origin in origins:
+            parsed = urlparse(origin)
+            if (
+                parsed.scheme not in {"http", "https"}
+                or not parsed.netloc
+                or "*" in parsed.netloc
+                or parsed.username
+                or parsed.password
+                or parsed.path not in {"", "/"}
+                or parsed.params
+                or parsed.query
+                or parsed.fragment
+            ):
+                raise ValueError("CORS 来源必须是显式 scheme://host[:port]，禁止通配符、路径或凭证")
+            normalized.append(f"{parsed.scheme}://{parsed.netloc}")
+        return ",".join(normalized)
+
+    @field_validator("cas_base_url")
+    @classmethod
+    def _cas_base_absolute(cls, value: str) -> str:
+        parsed = urlparse(value)
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.netloc
+            or parsed.username
+            or parsed.password
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError("CAS base URL 必须是配置中写死的绝对地址，且不得包含凭证或参数")
+        return value.rstrip("/")
 
     @field_validator("cas_service")
     @classmethod
@@ -107,9 +138,44 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _prod_requires_https_service(self) -> "Settings":
-        if self.env == "prod" and not self.cas_service.startswith("https://"):
+        if self.env != "prod":
+            return self
+        if not self.cas_service.startswith("https://"):
             raise ValueError("生产环境 CAS service 必须使用 https")
+        if not self.cas_base_url.startswith("https://"):
+            raise ValueError("生产环境 CAS base URL 必须使用 https")
+        if self.web_home_url.startswith("http://"):
+            raise ValueError("生产环境登录后跳转地址必须是 https 绝对地址或站内相对路径")
+        for origin in self.allowed_origins:
+            if not origin.startswith("https://"):
+                raise ValueError("生产环境 CORS 白名单来源必须使用 https")
+        self._require_secret_url("GAMS_DB_URL", self.db_url, {"mysql+asyncmy"}, require_user=True)
+        self._require_secret_url(
+            "GAMS_DB_URL_MIGRATION", self.db_url_migration, {"mysql+asyncmy"}, require_user=True
+        )
+        self._require_secret_url(
+            "GAMS_AUDIT_DB_URL", self.audit_db_url, {"mysql+asyncmy"}, require_user=True
+        )
+        self._require_secret_url(
+            "GAMS_AUDIT_READ_DB_URL", self.audit_read_db_url, {"mysql+asyncmy"}, require_user=True
+        )
+        self._require_secret_url(
+            "GAMS_REDIS_URL", self.redis_url, {"redis", "rediss"}, require_user=False
+        )
         return self
+
+    def _require_secret_url(
+        self, name: str, value: str, schemes: set[str], *, require_user: bool
+    ) -> None:
+        if "CHANGE_ME" in value:
+            raise ValueError(f"生产环境 {name} 仍包含 CHANGE_ME 占位符")
+        parsed = urlparse(value)
+        if parsed.scheme not in schemes or not parsed.hostname:
+            raise ValueError(f"生产环境 {name} 连接串格式不合法")
+        if require_user and not parsed.username:
+            raise ValueError(f"生产环境 {name} 必须显式配置账号")
+        if not parsed.password:
+            raise ValueError(f"生产环境 {name} 必须配置口令")
 
     @model_validator(mode="after")
     def _audit_read_is_not_writer(self) -> "Settings":

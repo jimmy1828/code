@@ -178,6 +178,13 @@ if grep -q 'CHANGE_ME' "$ENV_FILE"; then
   fail "deploy/.env 中仍存在 CHANGE_ME 占位符，请填入真实值"
 fi
 
+if command -v stat >/dev/null 2>&1; then
+  env_perm="$(stat -c '%a' "$ENV_FILE" 2>/dev/null || true)"
+  if [[ -n $env_perm && $env_perm != "600" && $env_perm != "640" && $env_perm != "400" ]]; then
+    info "警告：$ENV_FILE 权限为 $env_perm，建议 chmod 600"
+  fi
+fi
+
 set -a
 # shellcheck disable=SC1090
 . "$ENV_FILE"
@@ -186,6 +193,16 @@ set +a
 [[ ${GAMS_ENV:-} == "prod" ]] || fail "GAMS_ENV 必须是 prod，实际 [${GAMS_ENV:-未设置}]"
 [[ ${GAMS_CORS_ORIGINS:-} != *"*"* ]] || fail "GAMS_CORS_ORIGINS 禁止包含通配符 *"
 [[ ${GAMS_CAS_SERVICE:-} == https://* ]] || fail "GAMS_CAS_SERVICE 必须使用 https"
+[[ ${GAMS_CAS_BASE_URL:-} == https://* ]] || fail "GAMS_CAS_BASE_URL 必须使用 https"
+[[ ${GAMS_WEB_HOME_URL:-/} != http://* ]] || fail "GAMS_WEB_HOME_URL 不允许使用 http"
+cors_origins=()
+if [[ -n ${GAMS_CORS_ORIGINS:-} ]]; then
+  IFS=',' read -r -a cors_origins <<< "$GAMS_CORS_ORIGINS"
+fi
+for origin in "${cors_origins[@]}"; do
+  [[ $origin == https://* ]] || fail "生产 GAMS_CORS_ORIGINS 每个来源必须使用 https：$origin"
+done
+pass "生产 HTTPS、CAS 与 CORS 白名单约束通过"
 
 expect_secret_equal "主库应用账号口令" "$(url_password "${GAMS_DB_URL}")" "${GAMS_PROD_MAIN_APP_PW:?}"
 expect_secret_equal "主库迁移账号口令" "$(url_password "${GAMS_DB_URL_MIGRATION}")" \
@@ -325,7 +342,12 @@ curl -sS -D "$TMP/index.headers" -o /dev/null --max-time 10 "$API_BASE/"
 grep -qi '^x-content-type-options: nosniff' "$TMP/index.headers" || fail "缺少 X-Content-Type-Options"
 grep -qi '^x-frame-options: DENY' "$TMP/index.headers" || fail "缺少 X-Frame-Options"
 grep -qi '^referrer-policy: no-referrer' "$TMP/index.headers" || fail "缺少 Referrer-Policy"
-pass "基础安全响应头齐全"
+grep -qi '^permissions-policy:' "$TMP/index.headers" || fail "缺少 Permissions-Policy"
+grep -qi '^content-security-policy:' "$TMP/index.headers" || fail "缺少 Content-Security-Policy"
+if grep -qi '^server:.*nginx/' "$TMP/index.headers"; then
+  fail "Server 响应头暴露 Nginx 版本号"
+fi
+pass "安全响应头齐全且不暴露服务器版本"
 
 unauth_code="$(http_code "$API_BASE/api/v1/ops/ingest/batches" "$TMP/unauth.json")"
 expect_equal "未登录访问受保护接口" "$unauth_code" "401"
